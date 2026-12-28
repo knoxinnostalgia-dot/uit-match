@@ -1,5 +1,5 @@
 import { DAYS, SLOTS, SLOT_KEYS } from './config.js';
-import { all, db, get, run, schedulePersist } from './db.js';
+import { all, get, run, transaction } from './db.js';
 
 const SLOT_LABEL = Object.fromEntries(SLOTS.map((s) => [s.key, s.short]));
 const SLOT_RANGE = Object.fromEntries(SLOTS.map((s) => [s.key, s.range]));
@@ -20,15 +20,15 @@ export function isValidCell(day, slot) {
 }
 
 /** Raw timetable for a single user. Only ever called for the signed-in user's own data. */
-export function getOwnAvailability(userId) {
-  return all('SELECT day, slot FROM availability WHERE user_id = ? ORDER BY day, slot', userId);
+export async function getOwnAvailability(userId) {
+  return await all('SELECT day, slot FROM availability WHERE user_id = ? ORDER BY day, slot', userId);
 }
 
-export function getAvailabilitySet(userId) {
-  return new Set(getOwnAvailability(userId).map((r) => cellId(r.day, r.slot)));
+export async function getAvailabilitySet(userId) {
+  return new Set((await getOwnAvailability(userId)).map((r) => cellId(r.day, r.slot)));
 }
 
-export function replaceAvailability(userId, cells) {
+export async function replaceAvailability(userId, cells) {
   const unique = new Map();
   for (const cell of cells) {
     const day = Number(cell?.day);
@@ -36,22 +36,19 @@ export function replaceAvailability(userId, cells) {
     if (isValidCell(day, slot)) unique.set(cellId(day, slot), { day, slot });
   }
 
-  db.exec('BEGIN');
-  try {
-    run('DELETE FROM availability WHERE user_id = ?', userId);
-    const insert = db.prepare('INSERT INTO availability (user_id, day, slot) VALUES (?, ?, ?)');
-    for (const { day, slot } of unique.values()) insert.run(userId, day, slot);
-    db.exec('COMMIT');
-    schedulePersist();
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  await transaction(async () => {
+    await run('DELETE FROM availability WHERE user_id = ?', userId);
+    if (unique.size) {
+      const values = [...unique.values()];
+      await run('INSERT INTO availability(user_id,day,slot) VALUES ' + values.map(() => '(?,?,?)').join(','),
+        ...values.flatMap(cell => [userId, cell.day, cell.slot]));
+    }
+  });
   return unique.size;
 }
 
-export function freeTimeEnabled(userId) {
-  const row = get('SELECT free_time_enabled FROM profiles WHERE user_id = ?', userId);
+export async function freeTimeEnabled(userId) {
+  const row = await get('SELECT free_time_enabled FROM profiles WHERE user_id = ?', userId);
   return Boolean(row?.free_time_enabled);
 }
 
@@ -59,13 +56,13 @@ export function freeTimeEnabled(userId) {
  * The intersection of two timetables, computed server-side and never returned
  * alongside either person's own cells.
  */
-export function overlapCells(userA, userB) {
-  if (!freeTimeEnabled(userA) || !freeTimeEnabled(userB)) return null;
+export async function overlapCells(userA, userB) {
+  if (!await freeTimeEnabled(userA) || !await freeTimeEnabled(userB)) return null;
 
-  const setB = getAvailabilitySet(userB);
+  const setB = await getAvailabilitySet(userB);
   if (setB.size === 0) return [];
 
-  return getOwnAvailability(userA)
+  return (await getOwnAvailability(userA))
     .filter((cell) => setB.has(cellId(cell.day, cell.slot)))
     .map(({ day, slot }) => ({
       day,
@@ -113,8 +110,8 @@ export function describeOverlap(cells) {
  *  - `detail`   (after a mutual match): the shared cells themselves, which are
  *               mutual information. Still never the other person's full week.
  */
-export function freeTimeFor(viewerId, targetId, level = 'summary') {
-  const cells = overlapCells(viewerId, targetId);
+export async function freeTimeFor(viewerId, targetId, level = 'summary') {
+  const cells = await overlapCells(viewerId, targetId);
 
   if (cells === null) {
     return { available: false, overlapCount: 0, hint: null, slots: [] };

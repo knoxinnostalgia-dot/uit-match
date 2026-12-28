@@ -57,7 +57,7 @@ run('INSERT INTO messages(match_id,sender_id,body,created_at) VALUES(?,?,?,?)',m
 authRouter.post('/local-preview', throttle(10), async (req,res,next) => {
   try {
     const id = req.body?.fresh === true ? await makeProfile(-1) : river;
-    createSession(id,res);
+    await createSession(id,res);
     res.json({ ok:true });
   } catch (err) { next(err); }
 });

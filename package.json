@@ -8,8 +8,12 @@
     "web"
   ],
   "scripts": {
+    "check:preview": "node scripts/check-secrets.mjs --require-build --preview",
     "check:secrets": "node scripts/check-secrets.mjs --require-build",
     "test:postgres": "node scripts/check-postgres.mjs",
+    "build:preview": "npm run build --workspace web -- --mode uitpreview && npm run package:preview",
+    "package:preview": "node scripts/package-preview.mjs",
+    "test:preview": "node scripts/check-browser.mjs --preview",
     "test:browser": "node scripts/check-browser.mjs",
     "test": "node --test server/test/*.test.js",
     "preview:local": "node scripts/local-preview.mjs",
@@ -23,7 +27,6 @@
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "pg": "^8.23.1",
     "playwright-core": "^1.66.1"
   },
   "engines": {

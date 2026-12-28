@@ -12,8 +12,8 @@ export const discoverRouter = Router();
 const DECK_SIZE = 20;
 const REWIND_MS = 10 * 60 * 1000;
 
-function requireOwnProfile(req, res) {
-  const profile = get('SELECT * FROM profiles WHERE user_id = ?', req.user.id);
+async function requireOwnProfile(req, res) {
+  const profile = await get('SELECT * FROM profiles WHERE user_id = ?', req.user.id);
   if (!profile || !profile.is_complete) {
     res.status(409).json({ error: 'Finish your profile before browsing.', code: 'PROFILE_INCOMPLETE' });
     return null;
@@ -21,11 +21,11 @@ function requireOwnProfile(req, res) {
   return profile;
 }
 
-function dropSparkMessages(matchId, userA, userB) {
-  const already = get(`SELECT 1 AS ok FROM messages WHERE match_id = ? AND body LIKE '✦%'`, matchId);
+async function dropSparkMessages(matchId, userA, userB) {
+  const already = await get(`SELECT 1 AS ok FROM messages WHERE match_id = ? AND body LIKE '✦%'`, matchId);
   if (already) return;
 
-  const rows = all(
+  const rows = await all(
     `SELECT swiper_id, spark_note FROM swipes
      WHERE spark_note IS NOT NULL AND trim(spark_note) != ''
        AND ((swiper_id = ? AND target_id = ?) OR (swiper_id = ? AND target_id = ?))`,
@@ -35,7 +35,7 @@ function dropSparkMessages(matchId, userA, userB) {
     userA,
   );
   for (const row of rows) {
-    run(
+    await run(
       'INSERT INTO messages (match_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)',
       matchId,
       row.swiper_id,
@@ -45,31 +45,31 @@ function dropSparkMessages(matchId, userA, userB) {
   }
 }
 
-discoverRouter.get('/discover', requireAuth, (req, res) => {
-  const me = requireOwnProfile(req, res);
+discoverRouter.get('/discover', requireAuth, async (req, res) => {
+  const me = await requireOwnProfile(req, res);
   if (!me) return;
 
   const viewer = publicProfile(me);
-  const rows = listEligibleRows(req.user.id, me);
+  const rows = await listEligibleRows(req.user.id, me);
 
-  const cards = rows
-    .map((row) => {
-      const candidate = publicProfile(row);
-      const freeTime = freeTimeFor(req.user.id, row.user_id, 'summary');
-      const compatibility = computeCompatibility(viewer, candidate, freeTime);
-      return { ...candidate, likesMe: false, freeTime, compatibility };
-    })
-    .sort((a, b) => b.compatibility.score - a.compatibility.score)
-    .slice(0, DECK_SIZE);
+  const cards = [];
+  for (const row of rows) {
+    const candidate = publicProfile(row);
+    const freeTime = await freeTimeFor(req.user.id, row.user_id, 'summary');
+    const compatibility = computeCompatibility(viewer, candidate, freeTime);
+    cards.push({ ...candidate, likesMe: false, freeTime, compatibility });
+  }
+  cards.sort((a, b) => b.compatibility.score - a.compatibility.score);
+  cards.splice(DECK_SIZE);
 
   res.json({ cards });
 });
 
-discoverRouter.post('/swipes/rewind', requireAuth, throttle(12), (req, res) => {
-  const me = requireOwnProfile(req, res);
+discoverRouter.post('/swipes/rewind', requireAuth, throttle(12), async (req, res) => {
+  const me = await requireOwnProfile(req, res);
   if (!me) return;
 
-  const last = get('SELECT * FROM swipes WHERE swiper_id = ? ORDER BY id DESC LIMIT 1', req.user.id);
+  const last = await get('SELECT * FROM swipes WHERE swiper_id = ? ORDER BY id DESC LIMIT 1', req.user.id);
   if (!last || last.action !== 'pass') {
     return res.status(400).json({ error: 'You can only rewind a pass.' });
   }
@@ -77,12 +77,12 @@ discoverRouter.post('/swipes/rewind', requireAuth, throttle(12), (req, res) => {
     return res.status(400).json({ error: 'That pass is too old to rewind.' });
   }
 
-  run('DELETE FROM swipes WHERE id = ?', last.id);
+  await run('DELETE FROM swipes WHERE id = ?', last.id);
   res.json({ ok: true, restoredId: last.target_id });
 });
 
-discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req, res) => {
-  const me = requireOwnProfile(req, res);
+discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), async (req, res) => {
+  const me = await requireOwnProfile(req, res);
   if (!me) return;
 
   const targetId = Number(req.body?.targetId);
@@ -96,7 +96,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req,
     return res.status(400).json({ error: 'Invalid profile.' });
   }
 
-  const [target] = listEligibleRows(req.user.id, me, { target: targetId });
+  const [target] = await listEligibleRows(req.user.id, me, { target: targetId });
   if (!target) return res.status(404).json({ error: 'That profile is no longer available.' });
   const card = publicProfile(target);
   const { sparkPhoto, sparkPrompt } = req.body;
@@ -112,8 +112,8 @@ discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req,
     if (!Number.isInteger(sparkPhoto) || !card.photos[sparkPhoto]) return res.status(400).json({ error: 'That photo is unavailable.' });
     sparkNote ||= 'Liked your photo';
   }
-  const match = transaction(() => {
-    const inserted = run(
+  const match = await transaction(async () => {
+    const inserted = await run(
       `INSERT INTO swipes (swiper_id, target_id, action, created_at, spark_note, spark_photo)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (swiper_id, target_id) DO NOTHING`,
@@ -127,7 +127,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req,
 
     if (!inserted.changes || action === 'pass') return null;
 
-    const reciprocal = get(
+    const reciprocal = await get(
       `SELECT 1 FROM swipes WHERE swiper_id = ? AND target_id = ? AND action IN ('like', 'superlike')`,
       targetId,
       req.user.id,
@@ -135,21 +135,21 @@ discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req,
     if (!reciprocal) return null;
 
     const [userA, userB] = pairKey(req.user.id, targetId);
-    run(
+    await run(
       `INSERT INTO matches (user_a, user_b, created_at) VALUES (?, ?, ?)
        ON CONFLICT (user_a, user_b) DO NOTHING`,
       userA,
       userB,
       nowIso(),
     );
-    const match = get('SELECT * FROM matches WHERE user_a = ? AND user_b = ?', userA, userB);
+    const match = await get('SELECT * FROM matches WHERE user_a = ? AND user_b = ?', userA, userB);
     if (match.closed_at) return null;
-    dropSparkMessages(match.id, req.user.id, targetId);
+    await dropSparkMessages(match.id, req.user.id, targetId);
 
     return match;
   });
   if (!match) return res.json({ match: null });
-  const sparkRows = all(
+  const sparkRows = await all(
     `SELECT swiper_id, spark_note, spark_photo FROM swipes
      WHERE spark_note IS NOT NULL AND trim(spark_note) != ''
        AND ((swiper_id = ? AND target_id = ?) OR (swiper_id = ? AND target_id = ?))`,
@@ -164,7 +164,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req,
       id: match.id,
       createdAt: match.created_at,
       profile: publicProfile(target),
-      freeTime: freeTimeFor(req.user.id, targetId, 'detail'),
+      freeTime: await freeTimeFor(req.user.id, targetId, 'detail'),
       sparks: sparkRows.map((row) => ({
         fromMe: row.swiper_id === req.user.id,
         note: row.spark_note,

@@ -440,3 +440,19 @@
 .site .match-profile img { max-height: 360px; }
 .site button:not(:disabled),.auth-card button:not(:disabled) { touch-action: manipulation; }
 @media (max-width: 400px) { .site .match-row .pill { display:none; } }
+/* Static, aligned hand silhouettes for the asset-restricted preview. */
+.preview-hand-still {
+  position: absolute; top: 50%; left: 50%; width: 112vw;
+  transform: translate(-50%,-50%) rotate(-4deg);
+}
+.preview-hand-still img { display: block; width: 100%; max-width: none; }
+.preview-hand-still img:first-child {
+  clip-path: inset(0 50% 0 0);
+  transform: translate(calc(1.76% - (1 - var(--reach)) * 2.2%), 3.91%);
+}
+.preview-hand-still img:last-child {
+  position: absolute; inset: 0;
+  clip-path: inset(0 0 0 50%);
+  transform: translate(calc(-.66% + (1 - var(--reach)) * 2.2%), 3.22%);
+}
+@media(max-aspect-ratio: 49/50) { .preview-hand-still { width: 175vw; transform: translate(-50%,-50%) rotate(-16deg); } }

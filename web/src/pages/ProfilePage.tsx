@@ -58,12 +58,16 @@ export default function ProfilePage() {
     }
   }
 
-  async function uploadPhoto(file: File) {
-    const form = new FormData();
-    form.append('photo', file);
+  async function uploadPhoto(file: File | number) {
     setBusy(true);
     try {
-      await api('/api/profile/photos', { method: 'POST', formData: form });
+      if (typeof file === 'number') {
+        await api('/api/profile/photos', { method: 'POST', body: { sample: file } });
+      } else {
+        const form = new FormData();
+        form.append('photo', file);
+        await api('/api/profile/photos', { method: 'POST', formData: form });
+      }
       await refreshProfile();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Upload failed.');
@@ -88,7 +92,7 @@ export default function ProfilePage() {
         <div>
           <p className="eyebrow">{profile.paused ? 'Discovery paused' : 'Visible in discovery'}</p>
           <h1 className="page-title">{profile.displayName}, {profile.age}</h1>
-          <p className="page-sub">{meta.preview ? 'Fictional demo profile' : emailVerified ? 'Campus email confirmed' : 'Email verification pending'} · Only visible to you</p>
+          <p className="page-sub">{meta.preview || meta.synthetic ? 'Fictional demo profile' : emailVerified ? 'Campus email confirmed' : 'Email verification pending'} · Only visible to you</p>
         </div>
       </header>
 
@@ -108,9 +112,9 @@ export default function ProfilePage() {
             </div>
           ))}
           {profile.photos.length < meta.maxPhotos && (
-            <button className="photo-add" type="button" onClick={() => fileInput.current?.click()} disabled={busy}>
+            <button className="photo-add" type="button" onClick={() => meta.synthetic ? uploadPhoto((displayName.length + profile.photos.length) % 6) : fileInput.current?.click()} disabled={busy}>
               <span style={{ fontSize: 22 }}>＋</span>
-              Add photo
+              {meta.synthetic ? 'Add sample' : 'Add photo'}
             </button>
           )}
         </div>
@@ -121,7 +125,7 @@ export default function ProfilePage() {
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
-            if (file) uploadPhoto(file);
+            if (file && !meta.synthetic) uploadPhoto(file);
             e.target.value = '';
           }}
         />

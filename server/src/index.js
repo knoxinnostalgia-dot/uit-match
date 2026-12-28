@@ -19,7 +19,8 @@ import {
   PROMPTS,
   VENUES,
 } from './config.js';
-import { beginRequest, initDb, persistIfDirty, persistenceMode, runExclusive, usesBlob } from './db.js';
+import { initDb, persistenceMode } from './db.js';
+import { databaseRequest, usesPostgres } from './postgres.js';
 import { deliveryReady } from './verification.js';
 import { authRouter } from './routes/auth.js';
 import { discoverRouter } from './routes/discover.js';
@@ -56,53 +57,7 @@ app.use('/api', (req, res, next) => {
 });
 app.use(express.json({ limit: '32kb' }));
 
-/**
- * Reload sqlite from Blob, then save it again before the response leaves.
- * Without this, signup can land on one serverless instance and login on another
- * that never saw the new account.
- */
-app.use((req, res, next) => {
-  if (!usesBlob()) {
-    initDb().then(() => next(), next);
-    return;
-  }
-
-  runExclusive(async () => {
-    await beginRequest();
-    await new Promise((resolve, reject) => {
-      const origEnd = res.end.bind(res);
-      let finished = false;
-      const finish = (err) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(stuck);
-        if (err) reject(err);
-        else resolve();
-      };
-      const stuck = setTimeout(() => finish(), 20_000);
-      res.end = function (...args) {
-        persistIfDirty()
-          .then(() => {
-            origEnd(...args);
-            finish();
-          })
-          .catch((err) => {
-            console.error('Could not save database.');
-            if (!res.headersSent) {
-              res.statusCode = err.status || 503;
-              res.setHeader('content-type', 'application/json; charset=utf-8');
-              origEnd(JSON.stringify({ error: 'Could not save your account. Please try again.' }));
-            } else {
-              origEnd(...args);
-            }
-            finish();
-          });
-        return res;
-      };
-      next();
-    });
-  }).catch(next);
-});
+app.use(['/api', '/uploads'], databaseRequest);
 
 app.get('/uploads/:file', servePhoto);
 app.use('/uploads', (_req, res) => res.sendStatus(404));
@@ -112,6 +67,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, persistence: persiste
 /** Everything the client needs to render pickers, kept in one place. */
 app.get('/api/meta', (_req, res) => {
   res.json({
+    synthetic: usesPostgres(),
     emailDelivery: deliveryReady(app),
     preview: app.locals.preview === true,
     majors: MAJORS,
@@ -141,23 +97,21 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
 // Serve the built frontend when it exists, so `npm run build && npm start` works.
 const distDir = path.resolve(ROOT_DIR, '..', 'web', 'dist');
-if (fs.existsSync(distDir)) {
+if (!process.env.VERCEL && !usesPostgres() && fs.existsSync(distDir)) {
   app.use(express.static(distDir));
-  app.get('*', (_req, res) => res.sendFile(path.join(distDir, 'index.html')));
+  app.get('/{*path}', (_req, res) => res.sendFile(path.join(distDir, 'index.html')));
 }
 
 app.use((err, _req, res, _next) => {
   const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : err.name === 'MulterError' ? 400 : 500);
-  if (status >= 500) console.error('Request failed', status);
+  if (status >= 500) console.error('Request failed', status,
+    process.env.NODE_ENV === 'test' && /^[0-9A-Z]{5}$/.test(err.code || '') ? err.code : '');
   const error = err.code === 'LIMIT_FILE_SIZE' ? 'Choose a photo smaller than 4 MB.'
     : status === 413 ? 'That request is too large.'
     : status >= 500 ? 'Something went wrong. Please try again.' : 'Check your request and try again.';
   res.status(status).json({ error });
 });
 
-// Never use ephemeral SQLite or whole-database Blob snapshots as a hosted
-// source of truth. A transactional adapter is required before staging.
-if (process.env.VERCEL || usesBlob()) throw new Error('Hosted storage is not enabled in this local build.');
 await initDb();
 
 export default app;

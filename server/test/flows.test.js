@@ -10,7 +10,7 @@ delete process.env.UIT_OWNER_ID;
 process.env.DB_PATH = ':memory:';
 process.env.ALLOWED_EMAIL_DOMAINS = 'campus.invalid';
 for (const key of Object.keys(process.env)) {
-  if (key.endsWith('BLOB_READ_WRITE_TOKEN') || ['VERCEL', 'BLOB_STORE_ID'].includes(key)) delete process.env[key];
+  if (key.endsWith('BLOB_READ_WRITE_TOKEN') || /^(VERCEL|BLOB_STORE_ID|UIT_|SMTP_|DATABASE_URL)/.test(key)) delete process.env[key];
 }
 const { default: app } = await import('../src/index.js');
 const inbox = new Map();

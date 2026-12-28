@@ -1,325 +1,43 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_DIR, DB_PATH, UPLOADS_DIR } from './config.js';
-
-const BLOB_PATH = 'data/uitmatch.db';
-const USERS_BLOB = 'data/users.json';
-let ready = false;
-let dirty = false;
-let blobEtag = null;
-let usersEtag = null;
-let requestLock = Promise.resolve();
-
-/** Opened in initDb(). Live-bound so route modules can import it at load time. */
-export let db;
+import { initHostedStorage, usesPostgres, query } from './postgres.js';
 
 export const nowIso = () => new Date().toISOString();
-
-/** node:sqlite can hand back BigInt for rowids depending on the value. */
-export const toNumber = (value) => (typeof value === 'bigint' ? Number(value) : value);
-
-function blobTokenFromEnv() {
-  if (process.env.BLOB_READ_WRITE_TOKEN) return process.env.BLOB_READ_WRITE_TOKEN;
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.endsWith('BLOB_READ_WRITE_TOKEN') && value) return value;
-  }
-  return '';
-}
-
-export function usesBlob() {
-  return Boolean(blobTokenFromEnv() || process.env.BLOB_STORE_ID);
-}
-
-export function persistenceMode() {
-  if (usesBlob()) return 'blob';
-  if (process.env.VERCEL) return 'ephemeral';
-  return 'local';
-}
-
-export function markDirty() {
-  dirty = true;
-}
-
-/** @deprecated Use markDirty(); the request middleware saves the file. */
-export function schedulePersist() {
-  markDirty();
-}
-
-function blobAuth() {
-  const token = blobTokenFromEnv();
-  return token ? { token } : {};
-}
-
-function closeDb() {
-  if (!db) return;
-  try {
-    db.close();
-  } catch {
-    // Already closed between overlapping requests.
-  }
-  db = undefined;
-  ready = false;
-}
-
-function openDb() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  db = new DatabaseSync(DB_PATH);
-  db.exec(`PRAGMA journal_mode = ${process.env.VERCEL ? 'DELETE' : 'WAL'}`);
-  db.exec('PRAGMA foreign_keys = ON');
-  applySchema();
-  ready = true;
-  dirty = false;
-  return db;
-}
-
-async function persistToBlob() {
-  if (!usesBlob() || !db) return;
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  const { put, BlobPreconditionFailedError } = await import('@vercel/blob');
-  try {
-    const result = await put(BLOB_PATH, fs.readFileSync(DB_PATH), {
-      access: 'private',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      cacheControlMaxAge: 60,
-      ...blobAuth(),
-      ...(blobEtag ? { ifMatch: blobEtag } : {}),
-    });
-    blobEtag = result.etag || blobEtag;
-    dirty = false;
-  } catch (err) {
-    if (err instanceof BlobPreconditionFailedError) {
-      const conflict = new Error('Could not save your account. Please try again.');
-      conflict.status = 503;
-      throw conflict;
-    }
-    throw err;
-  }
-}
-
-async function restoreFromBlob() {
-  if (!usesBlob()) return;
-  try {
-    const { get } = await import('@vercel/blob');
-    const result = await get(BLOB_PATH, {
-      access: 'private',
-      useCache: false,
-      ...blobAuth(),
-    });
-    if (!result?.stream || result.statusCode !== 200) return;
-    const chunks = [];
-    for await (const chunk of result.stream) chunks.push(chunk);
-    fs.writeFileSync(DB_PATH, Buffer.concat(chunks));
-    blobEtag = result.blob?.etag || blobEtag;
-  } catch (err) {
-    if (err?.constructor?.name === 'BlobNotFoundError') return;
-    throw err;
-  }
-}
+const toNumber = value => typeof value === 'bigint' ? Number(value) : value;
+let db;
+export const usesBlob = () => Boolean(process.env.BLOB_STORE_ID ||
+  Object.keys(process.env).some(k => k.endsWith('BLOB_READ_WRITE_TOKEN') && process.env[k]));
+export const persistenceMode = () => usesPostgres() ? 'postgres' : 'local';
 
 export async function initDb() {
-  if (ready && db) return db;
-  await restoreFromBlob();
-  openDb();
-  await pullAccounts();
-  return db;
-}
-
-/**
- * On Vercel, each serverless instance has its own /tmp sqlite file.
- * Reload accounts from Blob at the start of every request so signup on
- * instance A is visible to login on instance B.
- */
-export async function beginRequest() {
-  if (!usesBlob()) return initDb();
-  closeDb();
-  await restoreFromBlob();
-  openDb();
-  await pullAccounts();
-  return db;
-}
-
-async function readStream(stream) {
-  const chunks = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return Buffer.concat(chunks.map((part) => (Buffer.isBuffer(part) ? part : Buffer.from(part))));
-}
-
-function mergeAccounts(remote, local) {
-  const byEmail = new Map();
-  for (const row of remote) {
-    if (!row?.email) continue;
-    byEmail.set(row.email, {
-      id: toNumber(row.id),
-      email: row.email,
-      password_hash: row.password_hash,
-      created_at: row.created_at,
-    });
-  }
-  const usedIds = new Set([...byEmail.values()].map((row) => row.id));
-  for (const row of local) {
-    if (!row?.email) continue;
-    if (byEmail.has(row.email)) {
-      const prev = byEmail.get(row.email);
-      byEmail.set(row.email, {
-        ...prev,
-        password_hash: row.password_hash || prev.password_hash,
-      });
-      continue;
-    }
-    let id = toNumber(row.id);
-    if (!id || usedIds.has(id)) {
-      id = (usedIds.size ? Math.max(...usedIds) : 0) + 1;
-    }
-    usedIds.add(id);
-    byEmail.set(row.email, {
-      id,
-      email: row.email,
-      password_hash: row.password_hash,
-      created_at: row.created_at,
-    });
-  }
-  return [...byEmail.values()];
-}
-
-function applyAccountRows(rows) {
-  if (!db || !rows.length) return;
-  for (const row of rows) {
-    const id = toNumber(row.id);
-    if (!id || !row.email || !row.password_hash) continue;
-    // Never reassign a profile or its messages to a different mailbox.
-    const existing = get('SELECT id, email FROM users WHERE id = ? OR email = ?', id, row.email);
-    if (existing) {
-      if (existing.id !== id || existing.email !== row.email) throw new Error('Account identity conflict.');
-    } else {
-      db.prepare(
-        'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)',
-      ).run(id, row.email, row.password_hash, row.created_at || nowIso());
-    }
-  }
-  const max = toNumber(get('SELECT MAX(id) AS m FROM users')?.m) || 0;
-  const seq = get("SELECT seq FROM sqlite_sequence WHERE name = 'users'");
-  if (seq) {
-    db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'users'").run(Math.max(toNumber(seq.seq) || 0, max));
-  } else if (max) {
-    try {
-      db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run('users', max);
-    } catch {
-      // sqlite_sequence is only present after AUTOINCREMENT inserts.
-    }
-  }
-}
-
-async function readUsersBlob() {
-  const { get } = await import('@vercel/blob');
-  const result = await get(USERS_BLOB, {
-    access: 'private',
-    useCache: false,
-    ...blobAuth(),
-  });
-  if (!result?.stream || result.statusCode !== 200) return { users: [] };
-  usersEtag = result.blob?.etag || usersEtag;
-  const parsed = JSON.parse((await readStream(result.stream)).toString('utf8'));
-  const users = Array.isArray(parsed) ? parsed : parsed?.users;
-  return { users: Array.isArray(users) ? users : [] };
-}
-
-export async function pullAccounts() {
-  if (!usesBlob()) return;
-  try {
-    const { users } = await readUsersBlob();
-    applyAccountRows(users);
-  } catch (err) {
-    if (err?.constructor?.name === 'BlobNotFoundError') return;
-    throw err;
-  }
-}
-
-/** Wait until student accounts are in Blob before telling the browser login succeeded. */
-export async function persistAccounts() {
-  if (!usesBlob()) {
-    if (process.env.VERCEL) {
-      const err = new Error(
-        'This live site cannot save accounts yet. In Vercel open uit-match → Storage → Connect Blob (empty prefix) → Redeploy.',
-      );
-      err.status = 503;
-      throw err;
-    }
+  if (usesBlob()) throw Error('Legacy snapshot storage is disabled.');
+  if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.UIT_PREVIEW_DATABASE_URL) {
+    initHostedStorage();
     return;
   }
-
-  const local = all('SELECT id, email, password_hash, created_at FROM users').map((row) => ({
-    id: toNumber(row.id),
-    email: row.email,
-    password_hash: row.password_hash,
-    created_at: row.created_at,
-  }));
-
-  const { put, BlobPreconditionFailedError } = await import('@vercel/blob');
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    let remote = [];
-    try {
-      ({ users: remote } = await readUsersBlob());
-    } catch (err) {
-      if (err?.constructor?.name !== 'BlobNotFoundError') throw err;
-      usersEtag = null;
-    }
-    const merged = mergeAccounts(remote, local);
-    try {
-      const result = await put(USERS_BLOB, JSON.stringify({ users: merged }), {
-        access: 'private',
-        addRandomSuffix: false,
-        allowOverwrite: true,
-        cacheControlMaxAge: 60,
-        contentType: 'application/json',
-        ...blobAuth(),
-        ...(usersEtag ? { ifMatch: usersEtag } : {}),
-      });
-      usersEtag = result.etag || usersEtag;
-      applyAccountRows(merged);
-      return merged;
-    } catch (err) {
-      if (err instanceof BlobPreconditionFailedError) continue;
-      throw err;
-    }
+  if (usesPostgres() || db) return;
+  if (DB_PATH !== ':memory:') {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
-
-  const err = new Error('Could not save your account. Please try again.');
-  err.status = 503;
-  throw err;
-}
-
-export async function persistIfDirty() {
-  if (!usesBlob() || !dirty) return;
-  await persistToBlob();
-}
-
-/** One in-flight request per instance so we never close sqlite under another handler. */
-export function runExclusive(work) {
-  const run = requestLock.then(work, work);
-  requestLock = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
+  applySchema();
 }
 
 export function run(sql, ...params) {
+  if (usesPostgres()) return query(sql, params, 'run');
   const result = db.prepare(sql).run(...params);
-  markDirty();
-  return {
-    changes: toNumber(result.changes),
-    lastInsertRowid: toNumber(result.lastInsertRowid),
-  };
+  return { changes: toNumber(result.changes), lastInsertRowid: toNumber(result.lastInsertRowid) };
 }
 
 export function get(sql, ...params) {
-  return db.prepare(sql).get(...params);
+  return usesPostgres() ? query(sql, params, 'get') : db.prepare(sql).get(...params);
 }
 
 export function all(sql, ...params) {
-  return db.prepare(sql).all(...params);
+  return usesPostgres() ? query(sql, params, 'all') : db.prepare(sql).all(...params);
 }
 
 /** Matches are stored with the lower user id first so a pair can only exist once. */
@@ -518,10 +236,12 @@ db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_media ON sessions(media_key)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_messages_rate ON messages(sender_id, created_at)');
 }
 
-export function transaction(work) {
+export async function transaction(work) {
+  // PostgreSQL already holds a transaction covering the entire request.
+  if (usesPostgres()) return work();
   db.exec('BEGIN IMMEDIATE');
   try {
-    const result = work();
+    const result = await work();
     db.exec('COMMIT');
     return result;
   } catch (err) {

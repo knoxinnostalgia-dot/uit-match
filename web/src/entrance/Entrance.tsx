@@ -232,7 +232,9 @@ export default function Entrance({ children }: { children: ReactNode }) {
           <span className={fallback ? 'heart-halo' : 'heart-halo has-wave'} style={{ opacity: 1 - smoothstep(0.42, 0.74, value) }}>
             {!fallback && <HaloLight />}
           </span>
-          {poster && <picture>
+          {poster && second && import.meta.env.MODE === 'uitpreview' ? <div className="preview-hand-still">
+            <img alt="" src="/entrance/reaching.webp" /><img alt="" src="/entrance/reaching.webp" />
+          </div> : poster && <picture>
             <source media="(max-aspect-ratio: 49/50)" srcSet={`/entrance/${still}-mobile.webp`} />
             <img className={`entrance-still${second ? ' is-hand' : ''}`} alt="" src={`/entrance/${still}.webp`} />
           </picture>}

@@ -1,7 +1,12 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  ...(mode === 'uitpreview' ? {
+    publicDir: false,
+    resolve: { alias: { './heartSource': '/src/entrance/previewHeart.ts' } },
+    build: { outDir: 'dist-preview', copyPublicDir: false },
+  } : {}),
   plugins: [react()],
   optimizeDeps: {
     include: [
@@ -31,4 +36,4 @@ export default defineConfig({
       '/uploads': 'http://127.0.0.1:4000',
     },
   },
-});
+}));

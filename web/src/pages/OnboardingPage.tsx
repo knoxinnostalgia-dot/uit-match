@@ -13,7 +13,7 @@ import type { AvailabilityState, Gender, OwnProfile, Preference, SlotKey } from 
 export default function OnboardingPage() {
   const { meta, refreshProfile, signOut } = useAuth();
   const personal = usePersonalFields();
-  const uploaded = useRef(new Set<File>());
+  const uploaded = useRef(new Set<File | number>());
   const [step, setStep] = useState<1 | 2>(1);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -29,7 +29,7 @@ export default function OnboardingPage() {
   const [bio, setBio] = useState('');
   const [interests, setInterests] = useState<string[]>([]);
   const [cells, setCells] = useState<Set<string>>(new Set());
-  const [pendingPhotos, setPendingPhotos] = useState<{ file: File; preview: string }[]>([]);
+  const [pendingPhotos, setPendingPhotos] = useState<{ file: File | number; preview: string }[]>([]);
 
   if (!meta) {
     return (
@@ -61,9 +61,13 @@ export default function OnboardingPage() {
       });
       for (const { file } of pendingPhotos) {
         if (uploaded.current.has(file)) continue;
-        const form = new FormData();
-        form.append('photo', file);
-        await api('/api/profile/photos', { method: 'POST', formData: form });
+        if (typeof file === 'number') {
+          await api('/api/profile/photos', { method: 'POST', body: { sample: file } });
+        } else {
+          const form = new FormData();
+          form.append('photo', file);
+          await api('/api/profile/photos', { method: 'POST', formData: form });
+        }
         uploaded.current.add(file);
       }
       setStep(2);
@@ -126,7 +130,7 @@ export default function OnboardingPage() {
             </div>
 
             <div className="field">
-              <span className="label">Photos</span>
+              <span className="label">{meta.synthetic ? 'Sample illustrations only · No personal uploads' : 'Photos'}</span>
               <div className="photo-grid">
                 {pendingPhotos.map((item, index) => (
                   <div key={item.preview} className="photo-tile">
@@ -145,9 +149,15 @@ export default function OnboardingPage() {
                   </div>
                 ))}
                 {pendingPhotos.length < meta.maxPhotos && (
-                  <button className="photo-add" type="button" onClick={() => fileInput.current?.click()}>
+                  <button className="photo-add" type="button" onClick={() => {
+                    if (!meta.synthetic) return fileInput.current?.click();
+                    const offset = displayName.trim().length;
+                    const file = Array.from({ length: 6 }, (_, i) => (offset + i) % 6)
+                      .find(n => !pendingPhotos.some(item => item.file === n));
+                    if (file != null) setPendingPhotos(list => [...list, { file, preview: '/samples/' + file + '.webp' }]);
+                  }}>
                     <span style={{ fontSize: 22 }}>＋</span>
-                    Add photo
+                    {meta.synthetic ? 'Add sample' : 'Add photo'}
                   </button>
                 )}
               </div>
@@ -158,7 +168,7 @@ export default function OnboardingPage() {
                 hidden
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file && pendingPhotos.length < meta.maxPhotos) {
+                  if (file && !meta.synthetic && pendingPhotos.length < meta.maxPhotos) {
                     setPendingPhotos((current) => [...current, { file, preview: URL.createObjectURL(file) }]);
                   }
                   e.target.value = '';
@@ -167,7 +177,7 @@ export default function OnboardingPage() {
             </div>
 
             <div className="field">
-              <label className="label" htmlFor="dob">Date of birth · private, 18+</label>
+              <label className="label" htmlFor="dob">{meta.synthetic ? 'Fictional birthday · 18+ only' : 'Date of birth · private, 18+'}</label>
               <input id="dob" className="input" type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} />
             </div>
 

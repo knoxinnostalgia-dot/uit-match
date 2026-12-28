@@ -31,3 +31,4 @@ private/
 test-results/
 playwright-report/
 work/
+web/dist-preview/

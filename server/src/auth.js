@@ -1,3 +1,4 @@
+import { usesPostgres } from './postgres.js';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { ALLOWED_EMAIL_DOMAINS, SESSION_TTL_DAYS } from './config.js';
@@ -33,6 +34,9 @@ export function checkCampusEmail(email) {
     return { ok: false, error: 'Enter a valid email address.' };
   }
   const domain = normalized.split('@')[1];
+  if (usesPostgres() && domain !== 'campus.invalid') {
+    return { ok: false, error: 'Use only a fictional address ending in @campus.invalid.' };
+  }
   if (!ALLOWED_EMAIL_DOMAINS.includes(domain)) {
     return {
       ok: false,
@@ -63,34 +67,34 @@ export function cookie(req, name) {
 
 // Revocable sessions. Browser image requests receive an independent, read-only
 // credential scoped to /uploads. It is never accepted by the JSON API.
-export function createSession(userId, res) {
+export async function createSession(userId, res) {
   const token = crypto.randomBytes(32).toString('base64url');
   const media = crypto.randomBytes(32).toString('base64url');
   const maxAge = SESSION_TTL_DAYS * 86400_000;
-  run('DELETE FROM sessions WHERE expires_at <= ?', nowIso());
-  run('INSERT INTO sessions (token, user_id, created_at, expires_at, media_key) VALUES (?, ?, ?, ?, ?)',
+  await run('DELETE FROM sessions WHERE expires_at <= ?', nowIso());
+  await run('INSERT INTO sessions (token, user_id, created_at, expires_at, media_key) VALUES (?, ?, ?, ?, ?)',
     digest(token), userId, nowIso(), new Date(Date.now() + maxAge).toISOString(), digest(media));
   res.cookie(cookieName('uit_media'), media, { ...mediaOptions, maxAge });
   res.cookie(cookieName('uit_session'), token, { ...cookieOptions, maxAge });
 }
 
-export function destroySession(token, res) {
-  run('DELETE FROM sessions WHERE token = ?', digest(token));
+export async function destroySession(token, res) {
+  await run('DELETE FROM sessions WHERE token = ?', digest(token));
   res.clearCookie(cookieName('uit_media'), mediaOptions);
   res.clearCookie(cookieName('uit_session'), cookieOptions);
 }
 
-export function sessionUser(req) {
+export async function sessionUser(req) {
   const token = cookie(req, 'uit_session');
   if (!token) return null;
-  const user = get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
+  const user = await get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
     WHERE s.token = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
     digest(token), nowIso());
   return user && checkCampusEmail(user.email).ok ? user : null;
 }
 
-export function requireAuth(req, res, next) {
-  const user = sessionUser(req);
+export async function requireAuth(req, res, next) {
+  const user = await sessionUser(req);
   // If the active cookie changed in another tab, never execute the old tab's
   // queued actions (or return a new account's data) under the new identity.
   if (!user || req.get('X-UIT-Viewer') !== String(user.id)) {
@@ -101,10 +105,10 @@ export function requireAuth(req, res, next) {
   next();
 }
 
-export function mediaViewer(req) {
+export async function mediaViewer(req) {
   const media = cookie(req, 'uit_media');
   if (!media) return null;
-  const user = get(`SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+  const user = await get(`SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.media_key = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
     digest(media), nowIso());
   return user && checkCampusEmail(user.email).ok ? user.id : null;
@@ -112,17 +116,28 @@ export function mediaViewer(req) {
 
 // Both an out-of-band owner choice AND a reviewed role record are required.
 // Never infer privilege from an email address or registration order.
-export function isOwner(id) {
-  return process.env.UIT_OWNER_ID === String(id) &&
-    Boolean(get("SELECT 1 FROM moderators WHERE user_id=? AND approved_at IS NOT NULL AND approved_at<>''", id));
+export async function isOwner(id) {
+  return !usesPostgres() && process.env.UIT_OWNER_ID === String(id) &&
+    Boolean(await get("SELECT 1 FROM moderators WHERE user_id=? AND approved_at IS NOT NULL AND approved_at<>''", id));
 }
 
-// Single-process burst protection for expensive sign-in and upload work.
+// A stable bucket per limiter across instances. Never store plain mailbox addresses or IPs.
+let scope = 0;
 export function throttle(limit, ms = 60000, identify = req => req.user?.id ?? req.ip) {
   const attempts = new Map();
-  return function (req, res, next) {
+  const group = ++scope;
+  return async function (req, res, next) {
     const key = identify(req);
     const now = Date.now();
+    if (usesPostgres()) {
+      const bucket = digest(group + ':' + key);
+      await run('DELETE FROM burst_limits WHERE expires_at<=?', now);
+      const counter = await get(`INSERT INTO burst_limits(bucket,expires_at,hits) VALUES(?,?,1)
+        ON CONFLICT(bucket) DO UPDATE SET hits=burst_limits.hits+1 RETURNING hits,expires_at`, bucket, now+ms);
+      if (counter.hits <= limit) return next();
+      res.set('Retry-After', String(Math.max(1, Math.ceil((counter.expires_at-now)/1000))));
+      return res.status(429).json({ error: 'Please wait a moment before trying again.' });
+    }
     for (const [id, entry] of attempts) if (entry.until <= now) attempts.delete(id);
     const entry = attempts.get(key) || { count: 0, until: now + ms };
     attempts.set(key, entry);

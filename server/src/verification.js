@@ -1,3 +1,4 @@
+import { usesPostgres } from './postgres.js';
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { hashPassword, cookie, cookieName, cookieOptions, digest, checkCampusEmail } from './auth.js';
 import { ceiling, reserve, exhausted } from './limits.js';
@@ -25,10 +26,12 @@ function mailSettings() {
 }
 
 export function deliveryReady(app) {
+  if (usesPostgres()) return false;
   return process.env.NODE_ENV === 'test' ? typeof app.locals.testMailbox === 'function' : Boolean(mailSettings());
 }
 
 async function deliver(app, email, code) {
+  if (usesPostgres()) throw new Error('Real mail is disabled on the synthetic service.');
   if (process.env.NODE_ENV === 'test') {
     if (!email.endsWith('@campus.invalid')) throw new Error('Test mailbox required.');
     return app.locals.testMailbox(email, code);
@@ -47,34 +50,44 @@ async function deliver(app, email, code) {
 
 // Per-mailbox limits are persisted. Address hashes expire after the window.
 // Failed attempts never invalidate another browser's proof.
-function reserveDelivery(email, now) {
+async function reserveDelivery(email, now) {
   const key = digest(email);
-  run('DELETE FROM delivery_limits WHERE started_at <= ? AND last_at <= ?', now - WINDOW, now - 60000);
-  const limit = get('SELECT * FROM delivery_limits WHERE mailbox=?', key);
+  await run('DELETE FROM delivery_limits WHERE started_at <= ? AND last_at <= ?', now - WINDOW, now - 60000);
+  const limit = await get('SELECT * FROM delivery_limits WHERE mailbox=?', key);
   if (limit) {
     const wait = Math.max(limit.last_at + 60000, limit.sends >= 4 ? limit.started_at + WINDOW : 0) - now;
     if (wait > 0) return Math.ceil(wait / 1000);
   }
   if (!limit || limit.started_at <= now - WINDOW) {
-    run('INSERT OR REPLACE INTO delivery_limits(mailbox,last_at,started_at,sends) VALUES(?,?,?,1)', key, now, now);
-  } else run('UPDATE delivery_limits SET sends=sends+1,last_at=? WHERE mailbox=?', now, key);
+    await run('INSERT INTO delivery_limits(mailbox,last_at,started_at,sends) VALUES(?,?,?,1) ON CONFLICT(mailbox) DO UPDATE SET last_at=excluded.last_at,started_at=excluded.started_at,sends=1', key, now, now);
+  } else await run('UPDATE delivery_limits SET sends=sends+1,last_at=? WHERE mailbox=?', now, key);
   return 0;
 }
 
+// A separate, clearly labelled simulated mailbox. It only works inside the
+// constrained Postgres preview with its own reserved, non-deliverable domain.
+// The random HttpOnly challenge still expires and is consumed only once.
+function simulation(email) {
+  return usesPostgres() && email.endsWith('@campus.invalid');
+}
+function simulatedProof(key) {
+  return String(createHmac('sha256', key).update('fixture mailbox').digest().readUInt32BE() % 100_000_000).padStart(8, '0');
+}
+
 export async function beginVerification(req, res, email, passwordHash, existingId = null) {
-  if (!deliveryReady(req.app)) return unavailable(res);
-  if (!existingId && get('SELECT COUNT(*) AS n FROM users').n >= ceiling('accounts')) return exhausted(res);
+  if (!simulation(email) && !deliveryReady(req.app)) return unavailable(res);
+  if (!existingId && (await get('SELECT COUNT(*) AS n FROM users')).n >= ceiling('accounts')) return exhausted(res);
   const now = Date.now();
   const key = randomBytes(32).toString('base64url');
-  const code = String(randomInt(0, 100_000_000)).padStart(8, '0');
+  const code = simulation(email) ? simulatedProof(key) : String(randomInt(0, 100_000_000)).padStart(8, '0');
   const old = cookie(req, 'uit_pending');
   const id = digest(key);
-  const wait = transaction(() => {
-    run('DELETE FROM email_challenges WHERE expires_at<=?', now);
-    const delay = reserveDelivery(email, now);
+  const wait = await transaction(async () => {
+    await run('DELETE FROM email_challenges WHERE expires_at<=?', now);
+    const delay = await reserveDelivery(email, now);
     if (delay) return delay;
-    if (!reserve('email')) return -1;
-    run(`INSERT INTO email_challenges(id,email,password_hash,existing_id,code_hash,expires_at)
+    if (!await reserve('email')) return -1;
+    await run(`INSERT INTO email_challenges(id,email,password_hash,existing_id,code_hash,expires_at)
          VALUES(?,?,?,?,?,?)`, id, email, passwordHash, existingId, proof(key, code), now + TTL);
     return 0;
   });
@@ -86,43 +99,44 @@ export async function beginVerification(req, res, email, passwordHash, existingI
   try {
     // Use the same response shape for a signup on an existing address.
     // A duplicate can neither replace a password nor start a session.
-    await deliver(req.app, email, code);
+    if (!simulation(email)) await deliver(req.app, email, code);
   } catch {
-    run('DELETE FROM email_challenges WHERE id=?', id);
+    await run('DELETE FROM email_challenges WHERE id=?', id);
     return unavailable(res);
   }
-  if (old) run('DELETE FROM email_challenges WHERE id=?', digest(old));
+  if (old) await run('DELETE FROM email_challenges WHERE id=?', digest(old));
   res.cookie(cookieName('uit_pending'), key, { ...options, maxAge: TTL });
   return res.status(202).json({ verificationRequired: true, resendAfter: 60 });
 }
 
-function pending(req) {
+async function pending(req) {
   const key = cookie(req, 'uit_pending');
-  const row = key && get('SELECT * FROM email_challenges WHERE id=? AND expires_at>? AND tries<? AND length(code_hash)>0',
+  const row = key && await get('SELECT * FROM email_challenges WHERE id=? AND expires_at>? AND tries<? AND length(code_hash)>0',
     digest(key), Date.now(), MAX_TRIES);
   return row && checkCampusEmail(row.email).ok ? { key, row } : null;
 }
 
-export function resendVerification(req, res) {
-  const challenge = pending(req);
+export async function resendVerification(req, res) {
+  const challenge = await pending(req);
   if (!challenge) return res.status(400).json({ error: 'Start again to get a new code.', code: 'EXPIRED' });
   const { email, password_hash, existing_id } = challenge.row;
   return beginVerification(req, res, email, password_hash, existing_id);
 }
 
-export function confirmVerification(req, res) {
+export async function confirmVerification(req, res) {
   const grant = randomBytes(32).toString('base64url');
-  const verified = transaction(() => {
-    const challenge = pending(req);
+  const verified = await transaction(async () => {
+    const challenge = await pending(req);
     if (!challenge) return null;
     const { key, row } = challenge;
-    const code = req.body?.code;
+    const code = simulation(row.email) && req.body?.confirmSyntheticMailbox === true
+      ? simulatedProof(key) : req.body?.code;
     if (typeof code !== 'string' || !/^\d{8}$/.test(code) ||
         !timingSafeEqual(Buffer.from(row.code_hash, 'hex'), Buffer.from(proof(key, code), 'hex'))) {
-      run('UPDATE email_challenges SET tries=tries+1 WHERE id=?', row.id);
+      await run('UPDATE email_challenges SET tries=tries+1 WHERE id=?', row.id);
       return null;
     }
-    const current = get('SELECT * FROM users WHERE email=?', row.email);
+    const current = await get('SELECT * FROM users WHERE email=?', row.email);
     let id;
     const now = nowIso();
     if (row.existing_id !== null) {
@@ -131,20 +145,20 @@ export function confirmVerification(req, res) {
       if (!current || current.id !== row.existing_id || current.suspended_at || current.email_verified_at ||
           current.password_hash !== row.password_hash) return null;
       id = current.id;
-      run('DELETE FROM sessions WHERE user_id=?', id);
-      run('UPDATE users SET email_verified_at=? WHERE id=?', now, id);
+      await run('DELETE FROM sessions WHERE user_id=?', id);
+      await run('UPDATE users SET email_verified_at=? WHERE id=?', now, id);
     } else {
       if (current) {
-        run('DELETE FROM email_challenges WHERE id=?', row.id);
+        await run('DELETE FROM email_challenges WHERE id=?', row.id);
         return { signInRequired: true };
       }
       // Exchange the proof for a new, short-lived registration cookie.
-      run('DELETE FROM email_challenges WHERE email=?', row.email);
-      run(`INSERT INTO email_challenges(id, email, password_hash, code_hash, expires_at)
+      await run('DELETE FROM email_challenges WHERE email=?', row.email);
+      await run(`INSERT INTO email_challenges(id, email, password_hash, code_hash, expires_at)
         VALUES(?,?,'','',?)`, digest(grant), row.email, Date.now() + TTL);
       return { passwordRequired: true };
     }
-    run('DELETE FROM email_challenges WHERE email=?', row.email);
+    await run('DELETE FROM email_challenges WHERE email=?', row.email);
     return { id, email: row.email };
   });
   if (verified) res.clearCookie(cookieName('uit_pending'), options);
@@ -160,18 +174,18 @@ export async function completeRegistration(req, res) {
   }
   const key = cookie(req, 'uit_setup');
   const check = checkCampusEmail(req.body?.email);
-  const valid = () => key && check.ok && get(`SELECT 1 FROM email_challenges
+  const valid = async () => key && check.ok && await get(`SELECT 1 FROM email_challenges
     WHERE id=? AND email=? AND existing_id IS NULL AND code_hash='' AND expires_at>?`, digest(key), check.email, Date.now());
   const expired = () => res.status(400).json({ error: 'Start again to verify your email.', code: 'EXPIRED' });
-  if (!valid()) return expired();
+  if (!await valid()) return expired();
   const hash = await hashPassword(password);
-  const id = transaction(() => {
-    if (!valid() || get('SELECT id FROM users WHERE email=?', check.email)) return null;
-    if (get('SELECT COUNT(*) AS n FROM users').n >= ceiling('accounts')) return -1;
+  const id = await transaction(async () => {
+    if (!await valid() || await get('SELECT id FROM users WHERE email=?', check.email)) return null;
+    if ((await get('SELECT COUNT(*) AS n FROM users')).n >= ceiling('accounts')) return -1;
     const now = nowIso();
-    const result = run('INSERT INTO users(email,password_hash,created_at,email_verified_at) VALUES(?,?,?,?)',
+    const result = await run('INSERT INTO users(email,password_hash,created_at,email_verified_at) VALUES(?,?,?,?)',
       check.email, hash, now, now);
-    run('DELETE FROM email_challenges WHERE email=?', check.email);
+    await run('DELETE FROM email_challenges WHERE email=?', check.email);
     return result.lastInsertRowid;
   });
   if (id === -1) return exhausted(res);

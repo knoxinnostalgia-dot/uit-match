@@ -1,8 +1,7 @@
 import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { Group, Mesh, TextureLoader, SRGBColorSpace, type DirectionalLight, type PointLight, PCFShadowMap } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { useHeartSource } from './heartSource';
 import { animateTissue, createHeartMaterial, createVesselMaterial } from './heartMaterial';
 import { buildReliefs } from './handPose';
 import { ContactLight, Motes } from './Atmosphere';
@@ -13,20 +12,11 @@ interface SceneProps {
   onReady: (slide: number) => void;
 }
 
-function setupLoader(loader: GLTFLoader) {
-  loader.setMeshoptDecoder(MeshoptDecoder);
-}
-
-// Fetch the textures alongside the meshes instead of waiting for the geometry
-// Suspense boundary to resolve before starting each request.
 const plate = '/entrance/reaching.webp';
-const tissueMap = '/entrance/heart-tissue.png';
-useLoader.preload(TextureLoader, tissueMap);
 useLoader.preload(TextureLoader, plate);
 
 function Heart({ progress, onReady }: SceneProps) {
-  const { scene } = useLoader(GLTFLoader, '/entrance/heart.glb', setupLoader);
-  const tissue = useLoader(TextureLoader, tissueMap);
+  const { scene, tissue } = useHeartSource();
   const root = useRef<Group>(null);
   const ready = useRef(false);
   const model = useMemo(() => {

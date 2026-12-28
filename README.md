@@ -1,5 +1,17 @@
 # UIT Match
 
+## Private preview branch
+
+This branch supersedes the SQLite-only section of READINESS.md. The normal local app retains SQLite. The separate preview uses real PostgreSQL with fictional addresses, a simulated inbox and built-in illustrations only. No live delivery, no admin privileges. No hosted test has been authorized beyond a protected synthetic Preview.
+
+Run `npm ci`, `npm run build`, `npm run build:preview` and `npm run check:preview`. With UIT_TEST_PG_BIN set to the local PostgreSQL 17 bin directory, run `npm run test:postgres` and `npm run test:preview`. These create disposable clusters. The latter checks the manifest and exercises the prepared app in Chrome.
+
+Deploy only the isolated directory identified by work/preview-path.txt. Never publish the workspace or its unrestricted public assets. The preview uses a new procedural heart and the original hand plate documented in CHECKPOINT.md. No inherited model or tissue map is included.
+
+Before upload, verify owner-only Vercel Hobby access, Standard Protection and a previous deployment on the existing UIT Match project. A [first deployment goes to production](https://vercel.com/docs/deployments/environments), so stop if a fresh project is required. Use only a new [Neon Free](https://neon.com/pricing) project in Singapore and a new empty database named uit_match_preview. Apply the two numbered SQL migrations as migration owner in order. Enable login for the restricted SQL role uit_preview_runtime with a separately generated password via a secure prompt. Never use an owner connection in the app.
+
+Use only sensitive project-scoped Preview variables UIT_PREVIEW_PROJECT (matching VERCEL_PROJECT_ID), UIT_PREVIEW_DB_HOST (specific pooled Singapore host), UIT_PREVIEW_DATABASE_URL (runtime role only) and UIT_PREVIEW_GATE (independent random 32-byte base64url code). No real mail or Blob variables. Keep secrets out of source, CLI arguments and logs. The package checks the environment and requires its generated deployment host. Confirm anonymous denial for root, assets, API and media before any synthetic sessions. Verify the hosted workflow and charges separately. Stop at sign-in, paid terms, shared credentials or public exposure.
+
 A local campus dating web app for the University of Information Technology. Read [the local test results and launch gates](READINESS.md) for setup, privacy boundaries, verification status, visual assets and launch blockers. The feature notes below describe the original application.
 
 ## Quick start

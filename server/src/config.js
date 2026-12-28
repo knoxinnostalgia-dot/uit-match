@@ -16,7 +16,7 @@ export const PORT = Number(process.env.PORT || 4000);
  * Override with ALLOWED_EMAIL_DOMAINS="a.edu,b.edu" to run this for another campus.
  */
 export const ALLOWED_EMAIL_DOMAINS = (
-  process.env.ALLOWED_EMAIL_DOMAINS || 'uit.edu.mm,student.uit.edu.mm'
+  process.env.VERCEL ? 'campus.invalid' : process.env.ALLOWED_EMAIL_DOMAINS || 'uit.edu.mm,student.uit.edu.mm'
 )
   .split(',')
   .map((d) => d.trim().toLowerCase())

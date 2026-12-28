@@ -26,11 +26,11 @@ function inspect(scope, bytes, path = '') {
 function git(...args) {
   return execFileSync('git', args, { maxBuffer: 128 * 1024 * 1024, stdio: ['pipe','pipe','pipe'] });
 }
-function scanDist(dir) {
+function scanDist(dir, scope='build') {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const file = join(dir, e.name);
-    if (e.isDirectory()) scanDist(file);
-    if (e.isFile()) inspect('build', readFileSync(file), file.replaceAll('\\','/'));
+    if (e.isDirectory()) scanDist(file,scope);
+    if (e.isFile()) inspect(scope, readFileSync(file), file.replaceAll('\\','/'));
   }
 }
 
@@ -60,6 +60,10 @@ try {
   }
   if (existsSync('web/dist')) scanDist('web/dist');
   else if (process.argv.includes('--require-build')) throw new Error();
+  if (process.argv.includes('--preview')) {
+    const {verifiedTree}=await import('./preview-fixture.mjs');
+    scanDist(verifiedTree(),'preview');
+  }
   console.log('Scanned', counts);
   for (const [scope, index, category] of problems) console.error(scope, 'item', index, category);
   if (problems.length) process.exitCode = 1;

@@ -94,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     verify: async code => {
       const result = await api<SessionResponse | { passwordRequired: true } | { signInRequired: true }>(
-        '/api/auth/verify', { method: 'POST', body: { code } });
+        '/api/auth/verify', { method: 'POST', body: meta?.synthetic ? { confirmSyntheticMailbox: true } : { code } });
       if ('passwordRequired' in result) return 'password';
       if ('signInRequired' in result) return 'in';
       apply(result, true);
