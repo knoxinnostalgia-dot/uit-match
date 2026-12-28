@@ -41,17 +41,17 @@ export default function ChemistryOrbit({ interests, academic, age, freeTime }: P
         <circle cx="56" cy="56" r="34" className="orbit-track" />
         <circle cx="56" cy="56" r="26" className="orbit-track" />
         <circle cx="56" cy="56" r="18" className="orbit-track" />
-        <Arc index={0} value={interests} color="#ff4a12" />
-        <Arc index={1} value={academic} color="#ff8a48" />
-        <Arc index={2} value={age} color="#ffd6a3" />
-        <Arc index={3} value={time} color="#3d8f68" />
-        <circle cx="56" cy="56" r="7" fill="#ff4a12" />
+        <Arc index={0} value={interests} color="var(--accent)" />
+        <Arc index={1} value={academic} color="var(--lilac)" />
+        <Arc index={2} value={age} color="var(--gold)" />
+        <Arc index={3} value={time} color="var(--green)" />
+        <circle cx="56" cy="56" r="7" fill="var(--accent)" />
       </svg>
       <ul className="orbit-legend">
-        <li><span style={{ background: '#ff4a12' }} /> Interests {interests}%</li>
-        <li><span style={{ background: '#ff8a48' }} /> Academic {academic}%</li>
-        <li><span style={{ background: '#ffd6a3' }} /> Age {age}%</li>
-        <li><span style={{ background: '#3d8f68' }} /> Free time {freeTime === null ? '—' : `${freeTime}%`}</li>
+        <li><span style={{ background: 'var(--accent)' }} /> Interests {interests}%</li>
+        <li><span style={{ background: 'var(--lilac)' }} /> Academic {academic}%</li>
+        <li><span style={{ background: 'var(--gold)' }} /> Age {age}%</li>
+        <li><span style={{ background: 'var(--green)' }} /> Free time {freeTime === null ? '—' : `${freeTime}%`}</li>
       </ul>
     </div>
   );

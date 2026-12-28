@@ -115,7 +115,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
         style={{
           backgroundImage: photo
             ? `url(${photo})`
-            : 'linear-gradient(160deg, #3a1014, #12080a)',
+            : 'linear-gradient(160deg, #493663, var(--surface))',
         }}
       />
       <div className="card-shade" />

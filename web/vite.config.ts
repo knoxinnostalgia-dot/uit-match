@@ -7,11 +7,7 @@ export default defineConfig({
     include: [
       'three',
       '@react-three/fiber',
-      '@react-three/drei',
-      'three/examples/jsm/loaders/FBXLoader.js',
-      'three/examples/jsm/postprocessing/EffectComposer.js',
-      'three/examples/jsm/postprocessing/RenderPass.js',
-      'three/examples/jsm/postprocessing/UnrealBloomPass.js',
+      'three/examples/jsm/loaders/GLTFLoader.js',
     ],
   },
   server: {

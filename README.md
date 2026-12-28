@@ -7,7 +7,9 @@ Live site: [https://uit-match.vercel.app](https://uit-match.vercel.app)
 
 </p>
 
-The signed-out site opens on a dark ember intro (Find / Love, then a campus handshake), then university-email sign in. The rest of the app uses the same near-black and ember look — not the old pink mockups.
+The signed-out site opens with a rose and lavender sky, a beating anatomical heart and two hands reaching toward a point of light. Scroll, swipe up, use the arrow keys or select the on-screen controls to advance to university-email sign-in. Escape and **Skip intro** go directly to sign-in.
+
+The 3D scenes use Meshopt-compressed GLBs in `web/public/entrance`, derived from the original STL and FBX assets. The heart contains separate myocardium, coronary and vein meshes. The hands have independent fingertip pivots. Matching WebP stills are shown while assets load and for reduced motion or unavailable WebGL. To inspect the two scenes locally, open `/?p=0` and `/?p=1`.
 
 ## Quick start
 

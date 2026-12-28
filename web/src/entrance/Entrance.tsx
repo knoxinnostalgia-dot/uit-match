@@ -1,383 +1,235 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { clamp01, SLIDE_COUNT, slideIndex, slideLocal } from './slides';
-
-const SLIDES: TypeSlideCopy[] = [
-  {
-    kicker: 'We match in the lecture gaps',
-    left: { text: 'Find' },
-    right: { text: 'Love', ember: true, italic: true },
-    sub: 'Slide up. The heart turns with your hand.',
-  },
-  {
-    kicker: 'New people · same campus',
-    left: { text: 'Make', stack: 'new' },
-    right: { text: 'friend', ember: true },
-    sub: 'Slide up. The hands turn clockwise.',
-  },
-];
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { clamp01, revealHands, smoothstep } from './slides';
 
 const EntranceScene = lazy(() => import('./EntranceScene'));
 
-function bootProgress() {
-  if (typeof window === 'undefined') return 0;
-  const raw = new URLSearchParams(window.location.search).get('p');
-  const value = raw == null ? 0 : Number(raw);
-  return Number.isFinite(value) ? Math.min(SLIDE_COUNT, Math.max(0, value)) : 0;
+class SceneBoundary extends Component<{ children: ReactNode; onError: () => void }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onError(); }
+  render() { return this.state.failed ? null : this.props.children; }
 }
 
-function pinFromQuery() {
-  return typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('p');
+function initialProgress() {
+  const p = Number(new URLSearchParams(window.location.search).get('p'));
+  return Number.isFinite(p) ? Math.max(0, Math.min(1.98, p)) : 0;
+}
+
+function Arrow() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12h16m-7-7 7 7-7 7" />
+    </svg>
+  );
 }
 
 export default function Entrance({ children }: { children: ReactNode }) {
-  const reduceMotion = useRef(
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  );
+  const [reduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [open, setOpen] = useState(true);
   const [leaving, setLeaving] = useState(false);
-  const [progress, setProgress] = useState(() => bootProgress());
-  const progressRef = useRef(progress);
-  const dragging = useRef(false);
-  const dragOrigin = useRef({ y: 0, p: 0 });
-  const completed = useRef(false);
-  const pinned = useRef(pinFromQuery());
-
-  const finish = useCallback(() => {
-    if (completed.current) return;
-    completed.current = true;
-    progressRef.current = SLIDE_COUNT;
-    setProgress(SLIDE_COUNT);
-    setLeaving(true);
-    window.setTimeout(() => setOpen(false), 1100);
+  const [value, setValue] = useState(initialProgress);
+  const progress = useRef(value);
+  const target = useRef(value);
+  const frame = useRef(0);
+  const glide = useRef(false);
+  const wheelEnd = useRef(0);
+  const wheelStart = useRef<number | null>(null);
+  const swiped = useRef(false);
+  const drag = useRef<{ id: number; y: number; start: number } | null>(null);
+  const [loaded, setLoaded] = useState([false, false]);
+  const [fallback, setFallback] = useState(() => reduced || !window.WebGL2RenderingContext);
+  const ready = useCallback((index: number) => {
+    setLoaded((old) => old.map((v, i) => v || i === index));
   }, []);
+  const showPosters = useCallback(() => setFallback(true), []);
 
-  const apply = useCallback(
-    (next: number) => {
-      if (completed.current) return;
-      const value = pinned.current
-        ? Math.min(SLIDE_COUNT - 0.02, Math.max(0, next))
-        : Math.min(SLIDE_COUNT, Math.max(0, next));
-      progressRef.current = value;
-      setProgress(value);
-      if (!pinned.current && value >= SLIDE_COUNT - 0.004) finish();
-    },
-    [finish],
-  );
+  // One time-based easing function for wheel, touch and keyboard. Stop the
+  // DOM animation when it settles, leaving only the model's breathing motion.
+  const seek = useCallback((next: number, animate = true) => {
+    window.clearTimeout(wheelEnd.current);
+    if (animate) wheelStart.current = null;
+    glide.current = animate;
+    target.current = Math.max(0, Math.min(2, next));
+    if (frame.current) return;
+    let last = performance.now();
+    function update(now: number) {
+      const dt = Math.max(0, Math.min(72, now - last));
+      last = now;
+      const gap = target.current - progress.current;
+      const settled = reduced || Math.abs(gap) < 0.001;
+      const factor = 1 - Math.exp(-dt * (glide.current ? 0.008 : 0.018));
+      const limit = dt * (glide.current ? 0.00175 : 0.005);
+      const step = Math.sign(gap) * Math.min(Math.abs(gap) * factor, limit);
+      progress.current = settled ? target.current : progress.current + step;
+      setValue(progress.current);
+      if (progress.current >= 1.985) setLeaving(true);
+      frame.current = settled ? 0 : requestAnimationFrame(update);
+    }
+    frame.current = requestAnimationFrame(update);
+  }, [reduced]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     document.documentElement.classList.add('entrance-lock');
-    return () => document.documentElement.classList.remove('entrance-lock');
+    return () => {
+      cancelAnimationFrame(frame.current);
+      window.clearTimeout(wheelEnd.current);
+      document.documentElement.classList.remove('entrance-lock');
+    };
   }, [open]);
 
   useEffect(() => {
-    if (!open || leaving) return undefined;
+    if (!leaving) return;
+    const id = window.setTimeout(() => setOpen(false), reduced ? 0 : 560);
+    return () => window.clearTimeout(id);
+  }, [leaving, reduced]);
 
-    const onWheel = (event: WheelEvent) => {
+  const advance = useCallback(() => seek(target.current < 0.76 ? 1 : 2), [seek]);
+  useEffect(() => {
+    if (!open || leaving) return;
+    function wheel(event: WheelEvent) {
+      if (event.ctrlKey) return;
       event.preventDefault();
-      apply(progressRef.current + event.deltaY * 0.00105);
-    };
-
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'ArrowUp' || event.key === ' ' || event.key === 'Enter') {
-        event.preventDefault();
-        apply(progressRef.current + 0.08);
-      } else if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        apply(progressRef.current - 0.08);
-      }
-    };
-
-    window.addEventListener('wheel', onWheel, { passive: false });
-    window.addEventListener('keydown', onKey);
+      if (reduced || !event.deltaY || drag.current) return;
+      const unit = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? window.innerHeight : 1;
+      const delta = event.deltaY * unit / 750;
+      // Treat trackpad momentum as part of a single gesture. A long flick
+      // should reveal the hands before a second gesture opens sign-in.
+      wheelStart.current ??= target.current;
+      const next = target.current + delta;
+      seek(wheelStart.current < 0.76 && delta > 0 ? Math.min(1, next) : next, false);
+      wheelEnd.current = window.setTimeout(() => {
+        wheelStart.current = null;
+        const p = target.current;
+        if (p >= 1.45) seek(2);
+        else if (p >= 0.52 && p < 1) seek(delta > 0 ? 1 : 0);
+      }, 180);
+    }
+    function key(event: KeyboardEvent) {
+      if (event.target instanceof HTMLButtonElement && [' ', 'Enter'].includes(event.key)) return;
+      if (['ArrowUp', 'ArrowRight', ' ', 'Enter'].includes(event.key)) advance();
+      else if (['ArrowDown', 'ArrowLeft'].includes(event.key)) seek(0);
+      else if (event.key === 'Escape') setLeaving(true);
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('keydown', key);
     return () => {
-      window.removeEventListener('wheel', onWheel);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('wheel', wheel);
+      window.removeEventListener('keydown', key);
     };
-  }, [apply, leaving, open]);
+  }, [open, leaving, reduced, advance, seek]);
 
-  function onPointerDown(event: PointerEvent<HTMLElement>) {
-    dragging.current = true;
-    dragOrigin.current = { y: event.clientY, p: progressRef.current };
-    event.currentTarget.setPointerCapture(event.pointerId);
+  function startDrag(event: PointerEvent<HTMLElement>) {
+    if (reduced || !event.isPrimary || event.button !== 0) return;
+    swiped.current = false;
+    wheelStart.current = null;
+    window.clearTimeout(wheelEnd.current);
+    // A swipe can start on the arrow. Keep the original button as the tap
+    // target, and only suppress its click if this becomes a real drag.
+    const surface = (event.target as Element).closest('button') ?? event.currentTarget;
+    surface.setPointerCapture(event.pointerId);
+    drag.current = { id: event.pointerId, y: event.clientY, start: target.current };
   }
 
-  function onPointerMove(event: PointerEvent<HTMLElement>) {
-    if (!dragging.current) return;
-    const dy = dragOrigin.current.y - event.clientY;
-    apply(dragOrigin.current.p + dy / (window.innerHeight * 0.62));
+  function moveDrag(event: PointerEvent<HTMLElement>) {
+    const origin = drag.current;
+    if (!origin || event.pointerId !== origin.id) return;
+    const dy = origin.y - event.clientY;
+    if (!swiped.current && Math.abs(dy) < 7) return;
+    swiped.current = true;
+    const delta = dy / (window.innerHeight * 0.57);
+    seek(Math.min(origin.start < 0.76 ? 1 : 2, origin.start + delta), false);
   }
 
-  function onPointerUp() {
-    dragging.current = false;
-  }
-
-  function onReducedNext() {
-    if (progressRef.current < 1) apply(1);
-    else finish();
+  function stopDrag() {
+    if (!drag.current) return;
+    const { start } = drag.current;
+    drag.current = null;
+    if (!swiped.current) return;
+    const distance = target.current - start;
+    if (Math.abs(distance) > 0.19) {
+      seek(distance > 0 ? (start < 0.76 ? 1 : 2) : (start > 1.24 ? 1 : 0));
+    } else seek(Math.round(target.current));
   }
 
   if (!open) return children;
-
-  const slide = slideIndex(progress);
-  const local = slideLocal(progress);
-  const fallbackSrc = slide === 0 ? '/entrance/heart.png' : '/entrance/hands-photo.jpg';
+  const reveal = revealHands(value);
+  const second = value >= 0.76;
+  const poster = fallback || !loaded[Number(second)];
+  const fade = 1 - smoothstep(1.36, 1.97, value);
+  const action = reduced
+    ? (second ? 'Enter UIT Match' : 'Next')
+    : (second ? 'Slide up to enter' : 'Slide up to explore');
 
   return (
     <>
-      <div className="entrance-underlay" aria-hidden={!leaving}>
-        {children}
-      </div>
-
+      {leaving && <div className="entrance-underlay" aria-hidden>{children}</div>}
       <section
         className={`entrance${leaving ? ' is-leaving' : ''}`}
-        aria-label="Entrance. Slide up through the intro to enter UIT Match."
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        style={{ '--p': String(local), '--spin': String(progress) } as CSSProperties}
+        aria-label="UIT Match intro"
+        onPointerDown={startDrag} onPointerMove={moveDrag}
+        onPointerUp={stopDrag} onLostPointerCapture={stopDrag}
+        onClickCapture={(event) => {
+          if (swiped.current && event.detail > 0) event.stopPropagation();
+        }}
+        style={{ '--reveal': reveal, '--fade': fade } as CSSProperties}
       >
-        <div className="entrance-grid" aria-hidden="true" />
-        <div className="entrance-scan" aria-hidden="true" />
-        <div className="entrance-grain" aria-hidden="true" />
-        <div className="entrance-corners" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
+        <div className="entrance-sky" aria-hidden="true">
+          <div className="heart-aura" />
+          <div className="orbit-path"><i /><i /><i /></div>
+          <div className="orbit-path orbit-twin"><i /><i /></div>
+          <div className="starlight"><i /><i /><i /><i /><i /><i /></div>
         </div>
-        <div className="entrance-halo" aria-hidden="true" />
-        <div className="entrance-crosshair" aria-hidden="true" />
 
-        <div className="entrance-scene">
-          {reduceMotion.current ? (
-            <img className={slide === 0 ? 'entrance-fallback-heart' : 'entrance-creation'} src={fallbackSrc} alt="" />
-          ) : (
-            <Suspense fallback={null}>
-              <EntranceScene progressRef={progressRef} />
-            </Suspense>
+        <div className="entrance-scene" aria-hidden="true">
+          {poster && (
+            <img className={second ? 'poster-hands' : 'poster-heart'} alt=""
+              src={second ? '/entrance/hands-still.webp' : '/entrance/heart-still.webp'} />
+          )}
+          {!fallback && (
+            <SceneBoundary onError={showPosters}>
+              <Suspense fallback={null}>
+                <EntranceScene progress={progress} onReady={ready} />
+              </Suspense>
+            </SceneBoundary>
           )}
         </div>
+        <div className="hand-spark" aria-hidden="true" />
 
         <header className="entrance-top">
-          <p>UIT Match · 2026</p>
-          <p>Campus only</p>
-          <p>{String(slide + 1).padStart(2, '0')} / {String(SLIDE_COUNT).padStart(2, '0')}</p>
+          <div className="entrance-brand">
+            <svg viewBox="0 0 44 40" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+              <path d="M20 34C13 29 3 22 3 13 3 3 15 1 21 10 27 1 39 3 39 13c0 6-6 11-12 15-9 6-15 5-16 1-1-5 9-12 18-14" />
+              <path fill="currentColor" stroke="none" d="M34 16q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9" />
+            </svg>
+            <span>UIT <em>Match</em></span>
+          </div>
+          <button className="entrance-skip" type="button" onClick={() => setLeaving(true)}>
+            Skip intro <Arrow />
+          </button>
         </header>
 
-        <p className="entrance-coord">16.84° N · UIT Yangon</p>
-        <p className="entrance-serial">UM–INTRO–0{slide + 1}</p>
-
-        {SLIDES.map((copy, index) => (
-          <TypeSlide
-            key={copy.right.text}
-            slide={index}
-            progress={progress}
-            copy={copy}
-            reduceMotion={reduceMotion.current}
-          />
-        ))}
-
-        <aside className="entrance-notes">
-          <p>Built for this campus</p>
-          <p>University email only</p>
-        </aside>
-
-        <div className="entrance-dots" aria-hidden="true">
-          {Array.from({ length: SLIDE_COUNT }, (_, index) => (
-            <span key={index} className={index === slide ? 'is-on' : ''} />
+        <h1 className="entrance-title" aria-label={second ? 'Make friends' : 'Find love'}>
+          <span className="entrance-love" aria-hidden="true"><span>Find</span> <em>Love</em></span>
+          <span className="entrance-friends" aria-hidden="true">Make <em>friends</em></span>
+        </h1>
+        <p className="entrance-caption" style={{ opacity: (second ? reveal : 1 - reveal) * fade }}>
+          {second ? 'New people, same campus' : 'We match in the lecture gaps'}
+        </p>
+        <button type="button" className="entrance-next" onClick={advance}>
+          <span><Arrow /></span>
+          {action}
+        </button>
+        <div className="entrance-pages" aria-label="Intro slides" role="group">
+          {['Find love', 'Make friends'].map((label, i) => (
+            <button key={label} type="button" aria-label={label} aria-current={Number(second) === i ? 'step' : undefined}
+              style={{ '--fill': clamp01(value - i) } as CSSProperties}
+              onClick={() => seek(i)} />
           ))}
         </div>
-
-        <div className="entrance-rail" aria-hidden="true">
-          <span className="entrance-chevron">⌃</span>
-          <div className="entrance-track">
-            <span className="entrance-fill" />
-            <span className="entrance-thumb" />
-          </div>
-          <span>Slide up</span>
-        </div>
-
-        {reduceMotion.current && (
-          <button className="entrance-skip" type="button" onClick={onReducedNext}>
-            {slide === 0 ? 'Next' : 'Enter UIT Match'}
-          </button>
-        )}
       </section>
     </>
   );
 }
-
-function TypeSlide({
-  slide,
-  progress,
-  copy,
-  reduceMotion,
-}: {
-  slide: number;
-  progress: number;
-  copy: TypeSlideCopy;
-  reduceMotion: boolean;
-}) {
-  const local = progress - slide;
-  const enter = local >= 0 ? 1 : clamp01((local + 0.34) / 0.34);
-  const exit = clamp01((local - 0.72) / 0.26);
-  const vis = enter * (1 - exit);
-  const y = (1 - enter) * 18 + exit * -26;
-  const scale = 0.94 + enter * 0.06 - exit * 0.08;
-  const split = (8 + Math.max(local, 0) * 64) * (0.4 + enter * 0.6);
-  const tilt = Math.max(local, 0) * -9;
-  const kickerVis = clamp01((enter - 0.08) / 0.5) * (1 - exit);
-  const subVis = vis * (1 - clamp01((local - 0.56) / 0.2));
-  const rule = 0.16 + clamp01(local) * 0.84;
-
-  return (
-    <div
-      className="entrance-type"
-      style={{
-        opacity: vis,
-        transform: `translate3d(0, ${y}vh, 0) scale(${scale})`,
-      }}
-    >
-      <p
-        className="entrance-kicker"
-        style={{
-          opacity: kickerVis,
-          transform: `translate3d(0, ${(1 - kickerVis) * 18}px, 0)`,
-        }}
-      >
-        {copy.kicker}
-      </p>
-      <h1
-        className="entrance-line"
-        style={{ '--line-gap': `${16 + Math.max(local, 0) * 14}vw` } as CSSProperties}
-      >
-        <Word
-          text={copy.left.text}
-          stack={copy.left.stack}
-          ember={copy.left.ember}
-          italic={copy.left.italic}
-          side={-1}
-          enter={enter}
-          exit={exit}
-          split={split}
-          tilt={tilt}
-          reduceMotion={reduceMotion}
-        />
-        <Word
-          text={copy.right.text}
-          ember={copy.right.ember}
-          italic={copy.right.italic}
-          side={1}
-          enter={enter}
-          exit={exit}
-          split={split}
-          tilt={tilt}
-          reduceMotion={reduceMotion}
-        />
-      </h1>
-      <span
-        className="entrance-type-rule"
-        aria-hidden="true"
-        style={{ opacity: vis * 0.85, transform: `scaleX(${rule})` }}
-      />
-      <p className="entrance-sub">
-        {copy.sub.split(' ').map((word, index, words) => {
-          const t = words.length <= 1 ? 0 : index / (words.length - 1);
-          const show = clamp01((subVis - t * 0.45) / 0.55);
-          return (
-            <span
-              key={`${word}-${index}`}
-              className="entrance-sub-word"
-              style={{
-                opacity: show,
-                transform: `translate3d(0, ${(1 - show) * 10}px, 0)`,
-              }}
-            >
-              {word}
-            </span>
-          );
-        })}
-      </p>
-    </div>
-  );
-}
-
-function Word({
-  text,
-  stack,
-  ember = false,
-  italic = false,
-  side,
-  enter,
-  exit,
-  split,
-  tilt,
-  reduceMotion,
-}: {
-  text: string;
-  stack?: string;
-  ember?: boolean;
-  italic?: boolean;
-  side: -1 | 1;
-  enter: number;
-  exit: number;
-  split: number;
-  tilt: number;
-  reduceMotion: boolean;
-}) {
-  const letters = [...text];
-  const stackVis = clamp01((enter - 0.42) / 0.4) * (1 - exit);
-
-  return (
-    <span
-      className={`entrance-word${ember ? ' is-ember' : ''}${stack ? ' is-stack' : ''}${italic ? ' is-italic' : ''}`}
-      style={{
-        transform: `translate3d(${side * split}px, 0, 0) rotateY(${tilt}deg)`,
-      }}
-    >
-      <span className="entrance-letters">
-        {reduceMotion
-          ? text
-          : letters.map((char, index) => {
-              const t = letters.length <= 1 ? 0 : index / (letters.length - 1);
-              const inAmt = clamp01((enter - t * 0.36) / 0.64);
-              const outAmt = clamp01((exit - (1 - t) * 0.3) / 0.7);
-              const show = inAmt * (1 - outAmt);
-              const y = (1 - inAmt) * 52 + outAmt * -62;
-              const rot = (1 - show) * side * 9;
-              const glow = ember ? 8 + show * 18 : 0;
-              const blur = (1 - show) * 7;
-              return (
-                <span
-                  key={`${char}${index}`}
-                  className="entrance-letter"
-                  style={{
-                    opacity: 0.06 + show * 0.94,
-                    transform: `translate3d(0, ${y}px, 0) rotateZ(${rot}deg)`,
-                    filter: ember
-                      ? `blur(${blur}px) drop-shadow(0 0 ${glow}px rgba(255, 42, 8, ${0.18 + show * 0.55}))`
-                      : `blur(${blur}px)`,
-                  }}
-                >
-                  {char}
-                </span>
-              );
-            })}
-      </span>
-      {stack ? (
-        <small style={{ opacity: stackVis, transform: `translate3d(${(1 - stackVis) * 12}px, 0, 0)` }}>
-          {stack}
-        </small>
-      ) : null}
-    </span>
-  );
-}
-
-type TypeSlideCopy = {
-  kicker: string;
-  left: { text: string; stack?: string; ember?: boolean; italic?: boolean };
-  right: { text: string; ember?: boolean; italic?: boolean };
-  sub: string;
-};

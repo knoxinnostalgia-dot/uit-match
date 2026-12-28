@@ -1,21 +1,11 @@
-/** Heart, handshake, then a third slide once it is specified. */
-export const SLIDE_COUNT = 2;
-
-export function clamp01(value: number) {
-  return Math.min(1, Math.max(0, value));
+export function clamp01(x: number) {
+  return Math.min(1, Math.max(0, x));
 }
 
-export function slideIndex(progress: number) {
-  if (progress >= SLIDE_COUNT) return SLIDE_COUNT - 1;
-  return Math.max(0, Math.floor(progress));
-}
-
-export function slideLocal(progress: number) {
-  if (progress >= SLIDE_COUNT) return 1;
-  return progress - slideIndex(progress);
-}
-
-export function smoothstep(edge0: number, edge1: number, x: number) {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
+export function smoothstep(start: number, end: number, x: number) {
+  const t = clamp01((x - start) / (end - start));
   return t * t * (3 - 2 * t);
 }
+
+// Both the renderer and the type use the same eased playhead.
+export const revealHands = (progress: number) => smoothstep(0.54, 0.96, progress);
