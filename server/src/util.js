@@ -31,7 +31,7 @@ export function publicProfile(row, extra = {}) {
     intention: row.intention,
     bio: row.bio,
     interests: parseJsonArray(row.interests),
-    photos: parseJsonArray(row.photos),
+    photos: parseJsonArray(row.photos).filter(path => typeof path === 'string' && /^\/uploads\/[\w-]+\.(png|jpe?g|webp)$/i.test(path)),
     ...extra,
   };
 }
@@ -148,6 +148,7 @@ export function validateProfile(input, { partial = false } = {}) {
     if (typeof input[key] !== 'boolean') errors.push('Choose a privacy setting.');
     else out[column] = Number(input[key]);
   }
+  if (input.consent !== undefined && typeof input.consent !== 'boolean') errors.push('Confirm your consent.');
   if (input.consent === true) out.consented_at = new Date().toISOString();
   if (input.filters !== undefined) {
     const filters = {};
@@ -169,7 +170,8 @@ export function validateProfile(input, { partial = false } = {}) {
 
   // Free Time Match settings. All optional: a profile is complete without them.
   if (has('freeTimeEnabled')) {
-    out.free_time_enabled = input.freeTimeEnabled ? 1 : 0;
+    if (typeof input.freeTimeEnabled !== 'boolean') errors.push('Choose a valid availability setting.');
+    else out.free_time_enabled = Number(input.freeTimeEnabled);
   }
 
   if (has('budget')) {

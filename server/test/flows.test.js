@@ -6,12 +6,15 @@ import sharp from 'sharp';
 
 // Never run against an existing student database or any external provider.
 process.env.NODE_ENV = 'test';
+delete process.env.UIT_OWNER_ID;
 process.env.DB_PATH = ':memory:';
 process.env.ALLOWED_EMAIL_DOMAINS = 'campus.invalid';
 for (const key of Object.keys(process.env)) {
   if (key.endsWith('BLOB_READ_WRITE_TOKEN') || ['VERCEL', 'BLOB_STORE_ID'].includes(key)) delete process.env[key];
 }
 const { default: app } = await import('../src/index.js');
+const inbox = new Map();
+app.locals.testMailbox = async (address, code) => inbox.set(address, code);
 const { run, get } = await import('../src/db.js');
 
 test('private campus lifecycle with independent adult sessions', async t => {
@@ -22,7 +25,9 @@ test('private campus lifecycle with independent adult sessions', async t => {
   const password = randomUUID();
   async function call(actor, path, method = 'GET', body, expected = 200) {
     const form = body instanceof FormData;
-    const headers = actor ? { Authorization: 'Bearer ' + actor.token, Cookie: actor.cookie } : {};
+    const headers = { 'X-UIT-Request': '1' };
+    if (actor) headers.Cookie = actor.cookie;
+    if (actor?.user) headers['X-UIT-Viewer'] = String(actor.user.id);
     if (body && !form) headers['Content-Type'] = 'application/json';
     const res = await fetch(root + (path.startsWith('/uploads/') ? '' : '/api') + path, {
       method, headers, body: form ? body : JSON.stringify(body),
@@ -30,11 +35,21 @@ test('private campus lifecycle with independent adult sessions', async t => {
     const json = res.headers.get('content-type')?.includes('application/json');
     const data = json ? await res.json() : Buffer.from(await res.arrayBuffer());
     assert.equal(res.status, expected, method + ' ' + path + ' got ' + res.status + ' ' + (data.error ?? ''));
-    if (data.token) data.cookie = res.headers.get('set-cookie').split(';')[0];
+    if (data.user || data.verificationRequired || data.passwordRequired) {
+      assert.ok(!data.token);
+      data.cookie = res.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+    }
     return data;
   }
   const credentials = name => ({ email: name + '@campus.invalid', password, adult: true });
-  const join = name => call(null, '/auth/signup', 'POST', credentials(name), 201);
+  const join = async name => {
+    const pending = await call(null, '/auth/signup', 'POST', { email: credentials(name).email }, 202);
+    const code = inbox.get(credentials(name).email);
+    assert.ok(code && !pending.user);
+    const proof = await call(pending, '/auth/verify', 'POST', { code });
+    assert.ok(proof.passwordRequired && !proof.user);
+    return call(proof, '/auth/complete', 'POST', credentials(name));
+  };
   const profile = { displayName: 'Test Alice', gender: 'woman', birthdate: '2002-05-01', interestedIn: 'everyone',
     studyYear: 2, studySemester: 1, major: 'Cyber Security', interests: ['Chess'], consent: true, paused: false,
     intention: 'Friendship', prompts: [{ question: 'My small joy', answer: 'A quiet café' }] };
@@ -74,9 +89,16 @@ test('private campus lifecycle with independent adult sessions', async t => {
     return call(b, '/profile/photos', 'POST', payload, expected);
   }
   await upload('not a photo', 400);
+  await upload(Buffer.alloc(4_000_001), 413);
   const { url } = await upload(photo, 201);
   await call(null, url, 'GET', undefined, 404);
+  process.env.UIT_LIMIT_PHOTOBYTES = '1';
+  await upload(photo, 429);
   const info = await sharp(await call(a, url)).metadata();
+  delete process.env.UIT_LIMIT_PHOTOBYTES;
+  process.env.UIT_LIMIT_MEDIABYTES = '0';
+  await call(a, url, 'GET', undefined, 429);
+  delete process.env.UIT_LIMIT_MEDIABYTES;
   assert.equal(info.format, 'webp');
   assert.equal(info.exif, undefined);
   await save(a, { photos: [url] }, 400);
@@ -103,9 +125,32 @@ test('private campus lifecycle with independent adult sessions', async t => {
   await call(c, path, 'GET', undefined, 404);
   await call(c, messages, 'POST', { body: 'Denied' }, 404);
   await call(c, messages, 'GET', undefined, 404);
-  await call(a, messages, 'POST', { body: 'Hello' }, 201);
+  const beforeMessage = (await call(b, '/notifications')).unread;
+  const clientId = randomUUID();
+  const one = await call(a, messages, 'POST', { body: 'Hello', clientId }, 201);
+  const replay = await call(a, messages, 'POST', { body: 'Hello', clientId });
+  assert.equal(replay.message.id, one.message.id);
+  await call(a, messages, 'POST', { body: 'Changed', clientId }, 409);
+  assert.equal((await call(b, '/notifications')).unread, beforeMessage + 1);
+  assert.ok(!(await call(b, '/notifications')).messages);
+  await call(c, path + '/date-ideas', 'GET', undefined, 404);
+  await call(c, path + '/plans', 'POST', { title: 'Test' }, 404);
+  const own = await call(c, '/profile/availability?userId=' + b.user.id);
+  assert.equal(own.cells.length, 0);
+  await call(c, '/profile/' + b.user.id, 'GET', undefined, 404);
+  await call(c, '/reports', 'POST', { userId:b.user.id, reason:'Synthetic' },404);
+  await call(c, '/blocks', 'POST', { userId:b.user.id },404);
+  assert.deepEqual(await deck(c), []);
+  const quoted = "O’Test's <b>plain text</b>";
+  await save(a,{bio: quoted, moderator:true, emailVerified:true});
+  assert.equal((await call(b,path)).match.profile.bio,quoted);
+  await call(a, '/moderation', 'GET', undefined,403);
   assert.equal((await call(b, messages)).messages.at(-1).body, 'Hello');
   assert.equal((await call(a, '/matches')).matches.length, 1);
+  assert.equal((await call(b,'/notifications')).unread,0);
+  process.env.UIT_LIMIT_MESSAGE='0';
+  await call(b,messages,'POST',{body:'Quota test'},429);
+  delete process.env.UIT_LIMIT_MESSAGE;
   for (let n = 0; n < 30; n++) await call(b, messages, 'POST', { body: 'Synthetic ' + n }, 201);
   await call(b, messages, 'POST', { body: 'Wait' }, 429);
   await call(a, path, 'DELETE');
@@ -120,6 +165,8 @@ test('private campus lifecycle with independent adult sessions', async t => {
   await call(c, url, 'GET', undefined, 404);
   await call(c, '/moderation', 'GET', undefined, 403);
   run('INSERT INTO moderators(user_id,approved_at) VALUES(?,?)', a.user.id, new Date().toISOString());
+  await call(a, '/moderation', 'GET', undefined, 403);
+  process.env.UIT_OWNER_ID = String(a.user.id);
   const queue = (await call(a, '/moderation')).reports;
   assert.equal(queue.length, 1);
   await call(a, '/moderation/' + queue[0].id, 'POST', { decision: 'suspended' });

@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api';
-import { useAuth } from '../state';
+
 
 export default function DeleteAccount() {
-  const { signOut } = useAuth();
+
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function remove(event: FormEvent<HTMLFormElement>) {
@@ -13,7 +13,9 @@ export default function DeleteAccount() {
     setBusy(true);
     try {
       await api('/api/profile/me', { method: 'DELETE', body: { password } });
-      await signOut();
+      window.dispatchEvent(new Event('uit:expired'));
+      try { localStorage.setItem('uitmatch.session-changed', String(Date.now())); } catch { /* Session revoked. */ }
+      window.location.replace('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Deletion failed.');
       setBusy(false);

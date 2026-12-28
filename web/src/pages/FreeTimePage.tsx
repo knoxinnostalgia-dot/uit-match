@@ -11,6 +11,7 @@ export default function FreeTimePage() {
   const [cells, setCells] = useState<Set<string>>(new Set());
   const [budget, setBudget] = useState<BudgetKey>('low');
   const [venue, setVenue] = useState<VenueKey>('either');
+  const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('');
 
@@ -20,7 +21,8 @@ export default function FreeTimePage() {
   const skipNextSave = useRef(false);
 
   useEffect(() => {
-    api<AvailabilityState>('/api/profile/availability')
+    const controller = new AbortController();
+    api<AvailabilityState>('/api/profile/availability', { signal: controller.signal })
       .then((data) => {
         skipNextSave.current = true;
         setEnabled(data.enabled);
@@ -28,15 +30,19 @@ export default function FreeTimePage() {
         setBudget(data.budget);
         setVenue(data.venuePreference);
       })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); })
       .finally(() => {
-        setLoading(false);
-        loaded.current = true;
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          loaded.current = true;
+        }
       });
+    return () => controller.abort();
   }, []);
 
   // Debounced auto-save: painting the grid should not fire a request per cell.
   useEffect(() => {
-    if (!loaded.current) return undefined;
+    if (failed || !loaded.current) return undefined;
     if (skipNextSave.current) {
       skipNextSave.current = false;
       return undefined;
@@ -70,6 +76,8 @@ export default function FreeTimePage() {
     };
   }, [cells, enabled, budget, venue, refreshProfile]);
 
+  if (failed) return <div className="empty-panel"><p role="alert">Could not load your timetable. Nothing was changed.</p>
+    <button className="btn" onClick={() => location.reload()}>Try again</button></div>;
   if (!meta || loading) return <StageLoader label="Loading timetable…" />;
 
   function setAll(predicate: (day: number, slot: SlotKey) => boolean) {
@@ -90,7 +98,7 @@ export default function FreeTimePage() {
           <h1 className="page-title">Your lecture timetable</h1>
           <p className="page-sub">
             Tick the periods when you have no class. Six one-hour lectures, 10 minutes between each,
-            lunch 11:50–12:40. Other students only see how many gaps you share — never this grid.
+            lunch 11:50–12:40. Discovery shows a summary. Matches can see the times you both marked free.
           </p>
         </div>
       </header>
@@ -126,7 +134,7 @@ export default function FreeTimePage() {
 
         <AvailabilityGrid meta={meta} selected={cells} onChange={setCells} disabled={!enabled} />
 
-        <div className={`save-state${status === 'Saved' ? ' ok' : ''}`}>
+        <div role="status" className={`save-state${status === 'Saved' ? ' ok' : ''}`}>
           {status && `${status === 'Saved' ? '✓ ' : ''}${status}`}
           {status === 'Saved' && ` · ${cells.size} free ${cells.size === 1 ? 'period' : 'periods'} a week`}
         </div>

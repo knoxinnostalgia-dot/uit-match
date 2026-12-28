@@ -9,6 +9,7 @@ import { MAX_PHOTOS, MAX_UPLOAD_BYTES, MAX_WEEKLY_CELLS, UPLOADS_DIR } from '../
 import { get, nowIso, run, transaction, usesBlob } from '../db.js';
 import { getOwnAvailability, replaceAvailability, isValidCell } from '../freetime.js';
 import { ownProfile, parseJsonArray, validateProfile, calcAge } from '../util.js';
+import { budget, exhausted, fitsPhoto, reserve } from '../limits.js';
 import { canViewPhoto } from '../pool.js';
 
 export const profileRouter = Router();
@@ -22,9 +23,12 @@ profileRouter.get('/me', requireAuth, (req, res) => {
   res.json({ profile: ownProfile(readProfile(req.user.id), req.user.email) });
 });
 
-profileRouter.put('/me', requireAuth, (req, res) => {
+profileRouter.put('/me', requireAuth, throttle(40), (req, res) => {
   const existing = readProfile(req.user.id);
-  const { errors, fields } = validateProfile(req.body || {}, { partial: Boolean(existing) });
+  const input = req.body || {};
+  const hasAge = input.minAge !== undefined || input.maxAge !== undefined;
+  const { errors, fields } = validateProfile(hasAge && existing
+    ? { minAge: existing.min_age, maxAge: existing.max_age, ...input } : input, { partial: Boolean(existing) });
   if (errors.length) return res.status(400).json({ error: errors[0], errors });
   if (existing && fields.birthdate && fields.birthdate !== existing.birthdate) {
     return res.status(400).json({ error: 'Birthdate cannot be changed here.' });
@@ -68,6 +72,7 @@ export async function servePhoto(req, res, next) {
     res.set({ 'Cache-Control': 'private, no-store', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff' });
     const image = stored ? get('SELECT image FROM private_photos WHERE url=?', url).image
       : await sanitize(await fs.readFile(path.join(UPLOADS_DIR, file)));
+    if (!reserve('mediaBytes', image.byteLength)) return exhausted(res);
     res.type('image/webp').send(Buffer.from(image));
   } catch (err) {
     if (err.code === 'ENOENT') return res.sendStatus(404);
@@ -75,7 +80,7 @@ export async function servePhoto(req, res, next) {
   }
 }
 
-profileRouter.post('/photos', requireAuth, throttle(15), upload.single('photo'), async (req, res, next) => {
+profileRouter.post('/photos', requireAuth, throttle(10), budget('upload'), upload.single('photo'), async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'No image received.' });
   let image;
   try {
@@ -88,6 +93,7 @@ profileRouter.post('/photos', requireAuth, throttle(15), upload.single('photo'),
     if (!profile) return res.status(409).json({ error: 'Create a profile first.' });
     const photos = parseJsonArray(profile.photos);
     if (photos.length >= MAX_PHOTOS) return res.status(400).json({ error: `You can have up to ${MAX_PHOTOS} photos.` });
+    if (!fitsPhoto(image)) return exhausted(res);
     const url = '/uploads/' + crypto.randomUUID() + '.webp';
     photos.push(url);
     transaction(() => {
@@ -115,12 +121,13 @@ profileRouter.delete('/me', requireAuth, throttle(5), async (req, res, next) => 
     if (usesBlob()) return res.status(503).json({ error: 'Deletion requires coordinated removal from the remote account store.' });
     const { password } = req.body || {};
     const user = get('SELECT password_hash FROM users WHERE id=?', req.user.id);
-    if (typeof password !== 'string' || !await verifyPassword(password, user.password_hash)) {
+    if (typeof password !== 'string' || password.length > 1024 || !await verifyPassword(password, user.password_hash)) {
       return res.status(403).json({ error: 'Enter your current password to delete your account.' });
     }
     transaction(() => {
       destroySession(req.token, res);
       run('DELETE FROM daily_fate WHERE target_id=?', req.user.id);
+      run('DELETE FROM email_challenges WHERE email=?', req.user.email);
       run('DELETE FROM users WHERE id=?', req.user.id);
     });
     res.json({ ok: true });
@@ -142,7 +149,7 @@ profileRouter.get('/availability', requireAuth, (req, res) => {
   });
 });
 
-profileRouter.put('/availability', requireAuth, (req, res) => {
+profileRouter.put('/availability', requireAuth, throttle(12), (req, res) => {
   const profile = readProfile(req.user.id);
   if (!profile) return res.status(400).json({ error: 'Finish your profile first.' });
 
@@ -155,7 +162,7 @@ profileRouter.put('/availability', requireAuth, (req, res) => {
   }
 
   const settings = {};
-  if (enabled !== undefined) settings.freeTimeEnabled = Boolean(enabled);
+  if (enabled !== undefined) settings.freeTimeEnabled = enabled;
   if (budget !== undefined) settings.budget = budget;
   if (venuePreference !== undefined) settings.venuePreference = venuePreference;
 

@@ -17,6 +17,7 @@
     "@vercel/blob": "^2.8.0",
     "express": "^4.21.2",
     "multer": "^2.0.1",
+    "nodemailer": "^11.4.1",
     "sharp": "^0.35.6"
   }
 }

@@ -3,13 +3,14 @@ import SafetySheet from '../components/SafetySheet';
 import { cue } from '../sound';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
-import ChemistryOrbit from '../components/ChemistryOrbit';
+import Glyph from '../components/Glyph';
+import { refreshCounts } from '../refresh';
 import FateCard from '../components/FateCard';
 import MatchModal from '../components/MatchModal';
 import SparkSheet from '../components/SparkSheet';
 import StageLoader from '../components/StageLoader';
 import SwipeCard, { type SwipeDir } from '../components/SwipeCard';
-import { academicLabel, firstName } from '../names';
+import { firstName } from '../names';
 import { useAuth } from '../state';
 import type { DeckCard, FreeTimeInfo, Profile, Spark } from '../types';
 
@@ -35,24 +36,28 @@ export default function DiscoverPage() {
   const [forcedExit, setForcedExit] = useState<SwipeDir | null>(null);
   const [newMatch, setNewMatch] = useState<NewMatch | null>(null);
   const [photoIndex, setPhotoIndex] = useState(0);
+  const [prompt, setPrompt] = useState<number>();
   const [sparkFor, setSparkFor] = useState<DeckCard | null>(null);
   const [canRewind, setCanRewind] = useState(false);
   const [rewindBusy, setRewindBusy] = useState(false);
 
-  const [likeCount, setLikeCount] = useState(0);
+  const [pending, setPending] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
+    setForcedExit(null);
+    setCards([]);
+    setFate(null);
     Promise.all([
       api<{ cards: DeckCard[] }>('/api/discover'),
       api<{ person: DeckCard | null; weekday: string | null }>('/api/fate'),
-      api<{ count: number }>('/api/admirers'),
+
     ])
-      .then(([deck, today, likes]) => {
+      .then(([deck, today]) => {
         const pick = deck.cards.length > 1 ? today.person : null;
         setFate(pick);
         setWeekday(today.weekday);
-        setLikeCount(likes.count);
+
         setCards(
           pick
             ? deck.cards.filter((card) => card.userId !== pick.userId)
@@ -73,6 +78,8 @@ export default function DiscoverPage() {
 
   const swipe = useCallback(
     (userId: number, action: SwipeAction, extra: { sparkNote?: string; sparkPhoto?: number; sparkPrompt?: number } = {}) => {
+      if (pending) return;
+      setPending(true);
       setCards((current) => current.filter((card) => card.userId !== userId));
       setFate((current) => (current?.userId === userId ? null : current));
       setError('');
@@ -89,14 +96,12 @@ export default function DiscoverPage() {
             cue('match');
             setNewMatch(data.match);
           }
-          return api<{ count: number }>('/api/admirers');
+          refreshCounts();
         })
-        .then((likes) => {
-          if (likes && 'count' in likes) setLikeCount(likes.count);
-        })
+        .finally(() => setPending(false))
         .catch(err => { setError(err instanceof Error ? err.message : 'Please try again.'); load(); });
     },
-    [load],
+    [load, pending],
   );
 
   const commit = useCallback(
@@ -125,8 +130,8 @@ export default function DiscoverPage() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.repeat || safety || !top || forcedExit || newMatch || sparkFor) return;
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || pending || safety || !top || forcedExit || newMatch || sparkFor) return;
+      if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (event.key === 'ArrowRight') setForcedExit('right');
       else if (event.key === 'ArrowLeft') setForcedExit('left');
       else if (event.key === 'ArrowUp') setForcedExit('up');
@@ -135,7 +140,7 @@ export default function DiscoverPage() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [top, forcedExit, newMatch, sparkFor, safety]);
+  }, [top, forcedExit, newMatch, sparkFor, safety, pending]);
 
   if (profile?.paused) return <div className="empty-panel">
     <span className="big" aria-hidden>☾</span>
@@ -145,25 +150,16 @@ export default function DiscoverPage() {
   </div>;
   return (
     <>
-      <header className="page-hero">
+      <header className="page-hero deck-header">
         <div>
-          <p className="eyebrow">Discover</p>
-          <h1 className="page-title">Someone on campus</h1>
-          <p className="page-sub">
-            Ages {profile?.minAge}–{profile?.maxAge} · {Object.values(profile?.filters ?? {}).join(' · ') || 'All campus details'}
-            {' · '}<Link to="/profile#filters">Edit preferences</Link>
-          </p>
+          <h1 className="page-title">Discover</h1>
+          <p className="page-sub">Ages {profile?.minAge}–{profile?.maxAge} · {Object.values(profile?.filters ?? {}).join(' · ') || 'All majors & years'}</p>
         </div>
+        <Link to="/profile#filters" className="glass-link" aria-label="Edit discovery filters">
+          <Glyph name="filter" /><span>Filters</span>
+        </Link>
       </header>
-
       {error && <div role="alert" className="error-box">{error}</div>}
-
-      {likeCount > 0 && (
-        <p className="notice" style={{ marginBottom: 22 }}>
-          {likeCount === 1 ? 'Someone liked you.' : `${likeCount} people liked you.`}{' '}
-          You will not see who until you like them back on Discover — then it becomes a match.
-        </p>
-      )}
 
       <div className="discover-layout">
         <div className="discover-stage">
@@ -177,13 +173,13 @@ export default function DiscoverPage() {
                 <p className="muted" style={{ margin: 0, lineHeight: 1.65 }}>
                   Try widening your filters or come back when more people have joined.
                 </p>
-                <button className="btn btn-ghost btn-sm" type="button" onClick={load}>
+                <button className="btn btn-ghost btn-sm spark-action" type="button" onClick={() => { setError(''); load(); }}>
                   Refresh
                 </button>
               </div>
             ) : (
               cards
-                .slice(0, 3)
+                .slice(0, 2)
                 .reverse()
                 .map((card, reversedIndex, array) => {
                   const depth = array.length - 1 - reversedIndex;
@@ -193,6 +189,7 @@ export default function DiscoverPage() {
                       card={card}
                       depth={depth}
                       isTop={depth === 0}
+                      locked={pending}
                       forcedExit={depth === 0 ? forcedExit : null}
                       onExited={commit}
                       onPhotoIndex={setPhotoIndex}
@@ -207,7 +204,7 @@ export default function DiscoverPage() {
               <button
                 className="action-btn pass"
                 type="button"
-                disabled={!top || !!forcedExit}
+                disabled={!top || !!forcedExit || pending}
                 onClick={() => setForcedExit('left')}
                 aria-label="Pass"
               >
@@ -218,15 +215,15 @@ export default function DiscoverPage() {
               <button
                 className="btn btn-ghost btn-sm"
                 type="button"
-                disabled={!top || !!forcedExit}
+                disabled={!top || !!forcedExit || pending}
                 onClick={() => top && setSparkFor(top)}
               >
-                Spark
+                <Glyph name="spark" size={18} /> Spark
               </button>
               <button
                 className="action-btn like"
                 type="button"
-                disabled={!top || !!forcedExit}
+                disabled={!top || !!forcedExit || pending}
                 onClick={() => setForcedExit('right')}
                 aria-label="Like"
               >
@@ -244,90 +241,37 @@ export default function DiscoverPage() {
           )}
         </div>
 
-        <aside className="profile-panel">
-          {top ? (
-            <>
-              <article className="prompt-card">
-                <p className="label-quiet">This week</p>
-                <h2>
-                  {firstName(top.displayName)}, {top.age}
-                </h2>
-                <p className="panel-major">
-                  {top.major ?? 'UIT'}
-                  {top.studyYear ? ` · ${academicLabel(top.studyYear, top.studySemester)}` : ''}
-                </p>
-                <div className={`score-banner${top.compatibility.score >= 75 ? ' high' : ''}`}>
-                  <strong>{top.compatibility.score}%</strong>
-                  <span>compatible</span>
-                </div>
-                <ChemistryOrbit
-                  interests={top.compatibility.breakdown.interests}
-                  academic={top.compatibility.breakdown.academic}
-                  age={top.compatibility.breakdown.age}
-                  freeTime={top.compatibility.breakdown.freeTime}
-                />
-              </article>
-
-              <article className="prompt-card">
-                <p className="label-quiet">Shared free time</p>
-                {top.freeTime.available && top.freeTime.overlapCount > 0 ? (
-                  <p>
-                    <strong>
-                      {top.freeTime.overlapCount} overlapping free{' '}
-                      {top.freeTime.overlapCount === 1 ? 'period' : 'periods'}
-                    </strong>
-                    {top.freeTime.hint ? ` — ${top.freeTime.hint}` : ''}. Only shared times are available after matching.
-                  </p>
-                ) : (
-                  <p className="muted">
-                    {top.freeTime.available
-                      ? 'No lecture gaps in common this week.'
-                      : 'Free Time Match is off for this student.'}
-                  </p>
-                )}
-              </article>
-
-              {top.prompts.map(item => <article className="answer-block" key={item.question}>
-                <p className="label">{item.question}</p><p>{item.answer}</p>
-              </article>)}
-              <button type="button" className="link-btn" onClick={() => setSafety(top)}>Block or report</button>
-              {top.bio && (
-                <article className="prompt-card">
-                  <p className="label-quiet">About</p>
-                  <p className="panel-bio">{top.bio}</p>
-                </article>
-              )}
-
-              {(top.compatibility.chips.length > 0 || top.interests.length > 0) && (
-                <article className="prompt-card">
-                  <p className="label-quiet">In common</p>
-                  <div className="chips">
-                    {top.compatibility.chips.map((chip) => (
-                      <span key={chip} className="chip tiny">
-                        {chip}
-                      </span>
-                    ))}
-                    {top.interests.map((tag) => (
-                      <span key={tag} className="chip">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </article>
-              )}
-            </>
-          ) : (
-            <div className="panel-empty">
-              <h2>Your campus deck</h2>
-              <p className="muted">
-                Your preferences and theirs must line up. Only people who choose to share campus details appear in academic filters.
-              </p>
+        {top && <aside className="profile-panel" key={top.userId}>
+          <article className="prompt-card connection">
+            <div className="connection-head">
+              <span className="eyebrow">Common ground</span>
+              <button type="button" className="glass-icon" aria-label="Block or report" title="Block or report"
+                onClick={() => setSafety(top)}><Glyph name="safety" /></button>
             </div>
-          )}
-        </aside>
+            <h2>{top.compatibility.sharedInterests.length > 0
+              ? <>You both like <em>{top.compatibility.sharedInterests.slice(0,2).join(' & ')}</em></>
+              : top.intention && top.intention === profile?.intention ? <>Both here for <em>{top.intention.toLowerCase()}</em></>
+              : <>Meet <em>{firstName(top.displayName)}</em></>}</h2>
+            {top.bio && <p className="panel-bio">{top.bio}</p>}
+            {top.interests.length > 0 && <div className="chips">{top.interests.map(tag =>
+              <span key={tag} className={'chip' + (top.compatibility.sharedInterests.includes(tag) ? ' shared' : '')}>{tag}</span>
+            )}</div>}
+            <details className="why-match"><summary>Why this profile?</summary>
+              <p>Your preferences match in both directions. The percentage compares interests, age range, shared campus details and optional free time. It’s a guide, not a prediction.</p>
+              {top.freeTime.overlapCount > 0 && <p>Specific shared times appear after you both like each other.</p>}
+            </details>
+          </article>
+          {top.prompts.map((item, index) => <article className="answer-block" key={item.question}>
+            <p className="label">{item.question}</p>
+            <p>{item.answer}</p>
+            <button type="button" className="link-btn" disabled={pending}
+              onClick={() => { setPrompt(index); setSparkFor(top); }}>Like this answer</button>
+          </article>)}
+          <div className="gesture-hint">← Pass <span>↑ Super like</span> Like →</div>
+        </aside>}
       </div>
 
-      {!loading && fate && (
+      {!loading && !pending && fate && (
         <FateCard
           person={fate}
           weekday={weekday}
@@ -339,14 +283,16 @@ export default function DiscoverPage() {
       )}
 
       {safety && <SafetySheet userId={safety.userId} name={safety.displayName} onClose={() => setSafety(null)}
-        onDone={() => { setSafety(null); load(); }} />}
+        onDone={() => { setSafety(null); refreshCounts(); load(); }} />}
       {sparkFor && (
         <SparkSheet
+          initialPrompt={prompt}
           card={sparkFor}
           photoIndex={sparkFor.userId === top?.userId ? photoIndex : 0}
-          onClose={() => setSparkFor(null)}
+          onClose={() => { setPrompt(undefined); setSparkFor(null); }}
           onSend={(note, index, prompt) => {
             const target = sparkFor;
+            setPrompt(undefined);
             setSparkFor(null);
             swipe(target.userId, 'like', { sparkNote: note, sparkPhoto: index, sparkPrompt: prompt });
           }}

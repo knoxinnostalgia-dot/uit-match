@@ -11,7 +11,7 @@ import { useAuth } from '../state';
 import type { AvailabilityState, Gender, OwnProfile, Preference, SlotKey } from '../types';
 
 export default function OnboardingPage() {
-  const { meta, refreshProfile, signOut, email } = useAuth();
+  const { meta, refreshProfile, signOut } = useAuth();
   const personal = usePersonalFields();
   const uploaded = useRef(new Set<File>());
   const [step, setStep] = useState<1 | 2>(1);
@@ -108,7 +108,7 @@ export default function OnboardingPage() {
           <BrandMark />
           UIT Match
         </div>
-        <div className="site-user"><SoundToggle /><button type="button" className="link-btn" onClick={signOut}>Sign out</button></div>
+        <div className="site-user"><SoundToggle /><button type="button" className="link-btn" onClick={() => signOut().catch(() => setError('Could not sign out. Reconnect and try again.'))}>Sign out</button></div>
       </header>
       <main key={step} className={step === 1 ? 'stage' : 'stage stage-narrow'}>
         {step === 1 ? (
@@ -116,7 +116,7 @@ export default function OnboardingPage() {
           <div className="panel">
             <p className="eyebrow">Step 1 of 2</p>
             <h1 className="page-title">Set up your profile</h1>
-            <p className="page-sub">Signed in as {email}. Choose a name you’re comfortable sharing. Leave out student numbers and contact details.</p>
+            <p className="page-sub">Choose a name you’re comfortable sharing. Leave out student numbers and contact details.</p>
 
             {error && <div className="error-box" role="alert">{error}</div>}
 

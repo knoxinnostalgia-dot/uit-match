@@ -362,6 +362,29 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 
+-- The challenge key is random and lives only in a short-lived HttpOnly cookie.
+CREATE TABLE IF NOT EXISTS app_usage (
+  metric TEXT PRIMARY KEY,
+  window_key TEXT NOT NULL,
+  used INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS email_challenges (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  existing_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_challenge_expiry ON email_challenges(expires_at);
+CREATE TABLE IF NOT EXISTS delivery_limits (
+  mailbox TEXT PRIMARY KEY,
+  last_at INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  sends INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS swipes (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   swiper_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -479,6 +502,14 @@ ensureColumn('profiles', 'paused', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('profiles', 'consented_at', 'TEXT');
 ensureColumn('profiles', 'filters', "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('users', 'suspended_at', 'TEXT');
+ensureColumn('users', 'email_verified_at', 'TEXT');
+ensureColumn('date_plans', 'client_id', 'TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_plan_request ON date_plans(proposed_by,client_id)');
+ensureColumn('messages', 'client_id', 'TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_message_request ON messages(sender_id,client_id)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_unread ON messages(match_id,sender_id) WHERE read_at IS NULL');
+db.exec('CREATE INDEX IF NOT EXISTS idx_matches_b ON matches(user_b, closed_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_blocked ON blocks(blocked_id,blocker_id)');
 ensureColumn('sessions', 'media_key', 'TEXT');
 ensureColumn('reports', 'status', "TEXT NOT NULL DEFAULT 'open'");
 ensureColumn('reports', 'reviewed_at', 'TEXT');

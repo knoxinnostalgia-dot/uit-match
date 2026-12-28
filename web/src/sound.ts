@@ -19,7 +19,7 @@ function setEnabled(value: boolean) {
   enabled = value;
   listeners.forEach(fn => fn());
   if (!ctx) return;
-  bus.gain.setTargetAtTime(value && !document.hidden ? 0.58 : 0, ctx.currentTime, 0.012);
+  bus.gain.setTargetAtTime(value && !document.hidden ? 0.74 : 0, ctx.currentTime, 0.012);
   if (!value) {
 
     const old = ctx;
@@ -31,6 +31,7 @@ function setEnabled(value: boolean) {
 export function toggleSound() {
   if (enabled) return setEnabled(false);
   if (!window.AudioContext) return;
+  if (ctx) { void ctx.close(); ctx = undefined; }
   try {
     const audio = ctx = new AudioContext();
     bus = audio.createGain();
@@ -39,15 +40,26 @@ export function toggleSound() {
     hiss = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
     const data = hiss.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    setEnabled(true);
-    void audio.resume().catch(() => { if (ctx === audio) setEnabled(false); });
-    cue('tap');
+    // resume must be called synchronously during the trusted click or key event.
+    const resumed = audio.resume();
+    const sync = () => {
+      if (ctx !== audio) return;
+      if (audio.state === 'running' && !enabled) {
+        setEnabled(true);
+        cue('tap');
+      } else if (audio.state !== 'running' && !document.hidden && enabled) {
+        setEnabled(false);
+      }
+    };
+    audio.onstatechange = sync;
+    void resumed.then(sync).catch(() => { if (ctx === audio) setEnabled(false); });
   } catch { setEnabled(false); }
 }
 
 document.addEventListener('visibilitychange', () => {
   if (!ctx) return;
-  bus.gain.setTargetAtTime(document.hidden ? 0 : 0.58, ctx.currentTime, 0.012);
+  if (!document.hidden && ctx.state !== 'running') { setEnabled(false); return; }
+  bus.gain.setTargetAtTime(document.hidden ? 0 : 0.74, ctx.currentTime, 0.012);
 
 });
 
@@ -86,8 +98,8 @@ export function cue(effect: 'tap' | 'like' | 'pass' | 'match' | 'contact' | 'sen
   if (!ctx || document.hidden) return;
   const now = ctx.currentTime;
   if (effect === 'contact' || effect === 'match') {
-    knock(ctx, now, 192, 89, 0.105, 0.178);
-    knock(ctx, now + 0.006, 354, 216, 0.018, 0.09);
+    knock(ctx, now, 192, 89, 0.132, 0.178);
+    knock(ctx, now + 0.006, 354, 216, 0.044, 0.09);
     air(ctx, now, 1020, 510, 0.019, 0.19);
   } else if (effect === 'pass' || effect === 'send') {
     air(ctx, now, 1450, effect === 'pass' ? 290 : 3200, 0.17, 0.22);
@@ -119,7 +131,10 @@ export function listenToIntro(progress: { current: number }, reduced: boolean) {
           const start = now + Math.max(0, (n + 0.19) * beatPeriod - t);
           const strength = (1 - revealHands(p)) * 0.205;
           knock(ctx, start, 86, 48, strength, 0.32);
-          knock(ctx, start + 0.008, 153, 84, strength * 0.19, 0.16);
+          knock(ctx, start + 0.008, 181, 110, strength * 0.34, 0.18);
+          // Quiet midrange body carries the beat on small speakers.
+          knock(ctx, start + 0.012, 257, 169, strength * 0.14, 0.135);
+          knock(ctx, start + 0.216, 208, 126, strength * 0.16, 0.14);
           knock(ctx, start + 0.207, 96, 54, strength * 0.54, 0.215);
         }
         cycle = n;

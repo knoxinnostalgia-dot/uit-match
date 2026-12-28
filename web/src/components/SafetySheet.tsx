@@ -1,3 +1,4 @@
+import Dialog from './Dialog';
 import { useState } from 'react';
 import { api } from '../api';
 
@@ -51,8 +52,7 @@ export default function SafetySheet({ matchId, userId, name, onClose, onDone }: 
     setBusy(true);
     setError('');
     try {
-      await api('/api/reports', { method: 'POST', body: { userId, reason, details } });
-      await api('/api/blocks', { method: 'POST', body: { userId } });
+      await api('/api/reports', { method: 'POST', body: { userId, reason, details, block: true } });
       onDone();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send the report.');
@@ -61,9 +61,7 @@ export default function SafetySheet({ matchId, userId, name, onClose, onDone }: 
   }
 
   return (
-    <>
-      <div className="overlay" onClick={onClose} />
-      <div className="sheet">
+    <Dialog label="Safety options" onClose={onClose} busy={busy}>
         <div className="sheet-grip" />
         {mode === 'menu' ? (
           <>
@@ -118,7 +116,6 @@ export default function SafetySheet({ matchId, userId, name, onClose, onDone }: 
             </button>
           </>
         )}
-      </div>
-    </>
+    </Dialog>
   );
 }

@@ -1,12 +1,12 @@
 # UIT Match
 
-A local campus dating web app for the University of Information Technology. Read [the current development checkpoint](CHECKPOINT.md) for setup, privacy boundaries, verification status, visual assets and launch blockers. The feature notes below describe the original application.
+A local campus dating web app for the University of Information Technology. Read [the local test results and launch gates](READINESS.md) for setup, privacy boundaries, verification status, visual assets and launch blockers. The feature notes below describe the original application.
 
 ## Quick start
 
 Use Node 24. From the workspace root run `npm ci` and `npm run dev`, then open <http://127.0.0.1:5173/>. The API runs on port 4000. Do not reset or seed an existing database.
 
-Run `node --test server/test/flows.test.js` for the in-memory lifecycle test and `npm run build` for the production bundle.
+Run `npm test` for isolated API tests. Run `npm run build` then `npm run preview:local` for fictional profiles at <http://127.0.0.1:4178/>. Real email requires an authorized sender. This local build refuses serverless or whole-database Blob persistence.
 
 ## The base app
 

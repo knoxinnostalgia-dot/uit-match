@@ -1,16 +1,18 @@
+import Dialog from './Dialog';
 import { useState, type FormEvent } from 'react';
 import { firstName } from '../names';
 import type { DeckCard } from '../types';
 
 interface Props {
   card: DeckCard;
+  initialPrompt?: number;
   photoIndex: number;
   onClose: () => void;
   onSend: (note: string, photoIndex?: number, promptIndex?: number) => void;
 }
 
-export default function SparkSheet({ card, photoIndex, onClose, onSend }: Props) {
-  const [choice, setChoice] = useState(card.photos.length ? 'photo:' + photoIndex : card.prompts.length ? 'prompt:0' : 'profile');
+export default function SparkSheet({ card, initialPrompt, photoIndex, onClose, onSend }: Props) {
+  const [choice, setChoice] = useState(initialPrompt !== undefined ? 'prompt:' + initialPrompt : card.photos.length ? 'photo:' + photoIndex : card.prompts.length ? 'prompt:0' : 'profile');
   const [note, setNote] = useState('');
   const given = firstName(card.displayName);
   const index = Number(choice.split(':')[1]);
@@ -24,9 +26,7 @@ export default function SparkSheet({ card, photoIndex, onClose, onSend }: Props)
   }
 
   return (
-    <>
-      <div className="overlay" onClick={onClose} />
-      <div className="sheet">
+    <Dialog label="Send a like" onClose={onClose} >
         <div className="sheet-grip" />
         <p className="eyebrow">Spark</p>
         <h2 className="page-title" style={{ marginTop: 0 }}>
@@ -64,7 +64,6 @@ export default function SparkSheet({ card, photoIndex, onClose, onSend }: Props)
             Cancel
           </button>
         </form>
-      </div>
-    </>
+    </Dialog>
   );
 }

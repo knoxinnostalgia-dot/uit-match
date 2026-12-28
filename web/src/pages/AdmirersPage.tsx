@@ -24,8 +24,7 @@ export default function AdmirersPage() {
           <p className="eyebrow">Likes</p>
           <h1 className="page-title">Your likes</h1>
           <p className="page-sub">
-            You will not see who it is yet. Keep swiping on Discover. If you like them back, it becomes a match
-            and you both unlock the full profile.
+            Likes are private. You’ll see who it is when you both like each other.
           </p>
         </div>
       </header>
@@ -36,7 +35,7 @@ export default function AdmirersPage() {
         <div className="empty-panel">
           <span className="big">♥</span>
           <strong>No new likes</strong>
-          <p className="muted">When someone likes you, a notification lands here — never their name or photo.</p>
+          <p className="muted">New likes will appear here as a count.</p>
           <Link to="/discover" className="btn btn-sm" style={{ width: 'auto', textDecoration: 'none' }}>
             Go to Discover
           </Link>
@@ -50,7 +49,7 @@ export default function AdmirersPage() {
             {count === 1 ? '1 person liked you' : `${count} people liked you`}
           </h2>
           <p className="muted">
-            Their profile stays hidden until you like them on Discover. No shortcuts, no peeking.
+            Browse at your own pace. Each match starts with two likes.
           </p>
           <Link to="/discover" className="btn" style={{ textDecoration: 'none', maxWidth: 280 }}>
             Open Discover

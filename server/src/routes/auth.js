@@ -1,85 +1,74 @@
 import { Router } from 'express';
-import {
-  checkCampusEmail,
-  createSession,
-  destroySession,
-  hashPassword,
-  throttle,
-  normalizeEmail,
-  requireAuth,
-  verifyPassword,
-} from '../auth.js';
-import { get, nowIso, persistAccounts, run } from '../db.js';
+import { isOwner, checkCampusEmail, cookie, createSession, destroySession, digest, hashPassword, throttle,
+  normalizeEmail, requireAuth, sessionUser, verifyPassword } from '../auth.js';
+import { get, persistAccounts, run } from '../db.js';
 import { ownProfile } from '../util.js';
+import { completeRegistration, beginVerification, confirmVerification, resendVerification } from '../verification.js';
 
 export const authRouter = Router();
-authRouter.post(['/signup', '/login'], throttle(20));
-const asyncRoute = handler => (req, res, next) => handler(req, res).catch(next);
+const asyncRoute = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
+const invalid = res => res.status(401).json({ error: 'Email or password is incorrect.' });
+const mailbox = req => digest(normalizeEmail(req.body?.email).slice(0, 255));
 
-function loadMe(userId, email) {
-  const profileRow = get('SELECT * FROM profiles WHERE user_id = ?', userId);
-  return { user: { id: userId, email, moderator: Boolean(get('SELECT 1 FROM moderators WHERE user_id = ?', userId)) },
-    profile: ownProfile(profileRow, email) };
+authRouter.post(['/signup', '/login', '/verify', '/resend', '/complete'], throttle(30));
+authRouter.post('/login', throttle(10, 10 * 60000, mailbox));
+authRouter.post(['/signup', '/resend'], throttle(12, 10 * 60000));
+
+function loadMe(user) {
+  const row = get('SELECT * FROM profiles WHERE user_id = ?', user.id);
+  return { user: { id: user.id, email: user.email, emailVerified: true,
+    moderator: isOwner(user.id) },
+    profile: ownProfile(row, user.email) };
+}
+
+function startSession(req, res, user) {
+  const old = cookie(req, 'uit_session');
+  if (old) run('DELETE FROM sessions WHERE token=?', digest(old));
+  createSession(user.id, res);
+  res.json(loadMe(user));
 }
 
 authRouter.post('/signup', asyncRoute(async (req, res) => {
-  const { password, adult } = req.body || {};
-  if (adult !== true) return res.status(400).json({ error: 'Confirm that you are 18 or older.' });
   const check = checkCampusEmail(req.body?.email);
   if (!check.ok) return res.status(400).json({ error: check.error });
-
-  if (typeof password !== 'string' || password.length < 8) {
-    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-  }
-
-  const existing = get('SELECT id FROM users WHERE email = ?', check.email);
-  if (existing) return res.status(409).json({ error: 'That email is already registered. Try signing in.' });
-
-  const passwordHash = await hashPassword(password);
-  if (get("SELECT id FROM users WHERE email = ?", check.email)) return res.status(409).json({ error: "Email already in use." });
-  run(
-    'INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)',
-    check.email,
-    passwordHash,
-    nowIso(),
-  );
-  try {
-    await persistAccounts();
-  } catch (err) {
-    return res.status(err.status || 503).json({ error: err.message || 'Could not save your account. Please try again.' });
-  }
-  const created = get('SELECT id, email FROM users WHERE email = ?', check.email);
-  if (!created) {
-    return res.status(503).json({ error: 'Could not save your account. Please try again.' });
-  }
-  const token = createSession(created.id, res);
-  res.status(201).json({ token, ...loadMe(created.id, created.email) });
+  if (Object.keys(req.body).some(key => key !== 'email')) return res.status(400).json({ error: 'Enter only your campus email first.' });
+  return beginVerification(req, res, check.email, '');
 }));
 
 authRouter.post('/login', asyncRoute(async (req, res) => {
-  const email = normalizeEmail(req.body?.email);
-  const password = req.body?.password;
-
-  const user = get('SELECT * FROM users WHERE email = ?', email);
+  const { email, password } = req.body || {};
+  const check = checkCampusEmail(email);
+  if (!check.ok || typeof password !== 'string' || password.length > 1024) return invalid(res);
+  const user = get('SELECT * FROM users WHERE email=?', check.email);
   if (!user || user.suspended_at) {
-    return res.status(401).json({
-      error: 'Email or password is incorrect.',
-    });
+    await hashPassword(password);
+    return invalid(res);
   }
-  const ok = typeof password === 'string' && (await verifyPassword(password, user.password_hash));
-  if (!ok) return res.status(401).json({ error: 'Email or password is incorrect.' });
+  if (!await verifyPassword(password, user.password_hash)) return invalid(res);
+  const saved = get('SELECT * FROM users WHERE id=? AND email=? AND password_hash=? AND suspended_at IS NULL',
+    user.id, user.email, user.password_hash);
+  if (!saved) return invalid(res);
+  if (!saved.email_verified_at) return beginVerification(req, res, saved.email, saved.password_hash, saved.id);
+  startSession(req, res, saved);
+}));
 
+authRouter.post('/resend', asyncRoute(resendVerification));
+authRouter.post('/verify', asyncRoute(async (req, res) => {
+  const user = confirmVerification(req, res);
+  if (!user) return res.status(400).json({ error: 'That code is incorrect or has expired. Try again or request a new code.' });
+  if (user.passwordRequired || user.signInRequired) return res.json(user);
+  startSession(req, res, user);
+}));
+
+authRouter.post('/complete', asyncRoute(async (req, res) => {
+  const user = await completeRegistration(req, res);
+  if (res.headersSent) return;
   try {
     await persistAccounts();
-  } catch (err) {
-    return res.status(err.status || 503).json({ error: err.message || 'Could not save your account. Please try again.' });
+  } catch {
+    return res.status(503).json({ error: 'Account storage is unavailable. Please try signing in later.' });
   }
-  const saved = get('SELECT id, email FROM users WHERE email = ? AND id = ? AND suspended_at IS NULL', email, user.id);
-  if (!saved) {
-    return res.status(503).json({ error: 'Could not save your account. Please try again.' });
-  }
-  const token = createSession(saved.id, res);
-  res.json({ token, ...loadMe(saved.id, saved.email) });
+  startSession(req, res, user);
 }));
 
 authRouter.post('/logout', requireAuth, (req, res) => {
@@ -87,6 +76,9 @@ authRouter.post('/logout', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.get('/me', requireAuth, (req, res) => {
-  res.json(loadMe(req.user.id, req.user.email));
+authRouter.get('/session', (req, res) => {
+  const user = sessionUser(req);
+  if (!user) return res.sendStatus(204);
+  res.json(loadMe(user));
 });
+authRouter.get('/me', requireAuth, (req, res) => res.json(loadMe(req.user)));

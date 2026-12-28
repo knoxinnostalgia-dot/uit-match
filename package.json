@@ -8,6 +8,11 @@
     "web"
   ],
   "scripts": {
+    "check:secrets": "node scripts/check-secrets.mjs --require-build",
+    "test:postgres": "node scripts/check-postgres.mjs",
+    "test:browser": "node scripts/check-browser.mjs",
+    "test": "node --test server/test/*.test.js",
+    "preview:local": "node scripts/local-preview.mjs",
     "dev": "concurrently -n server,web -c magenta,cyan \"npm:dev:server\" \"npm:dev:web\"",
     "dev:server": "npm run dev --workspace server",
     "dev:web": "npm run dev --workspace web",
@@ -17,7 +22,9 @@
     "start": "npm run start --workspace server"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "pg": "^8.23.1",
+    "playwright-core": "^1.66.1"
   },
   "engines": {
     "node": ">=22.5.0"

@@ -10,7 +10,7 @@ export default function FilterFields({ meta, value, onChange }: {
   return (
     <fieldset id="filters" className="privacy-fields">
       <legend>Discovery filters</legend>
-      <p className="muted">Each selection narrows your deck. Campus filters only include people who share their academic details. Filters stay private.</p>
+      <p className="muted">You’ll only see people whose preferences also include you. Campus filters apply to visible details. Your choices stay private.</p>
       <div className="filter-grid">
         {choices.map(([key, label, items]) => <label className="label" key={key}>{label}
           <select className="select" value={value[key] ?? ''} onChange={e => {

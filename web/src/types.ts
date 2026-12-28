@@ -169,6 +169,8 @@ export interface AvailabilityState {
 }
 
 export interface Meta {
+  emailDelivery: boolean;
+  preview: boolean;
   prompts: string[];
   intentions: string[];
   majors: string[];

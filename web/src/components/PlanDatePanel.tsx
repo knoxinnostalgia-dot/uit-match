@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import Dialog from './Dialog';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import StageLoader from './StageLoader';
 import { firstName } from '../names';
@@ -22,25 +23,34 @@ export default function PlanDatePanel({ matchId, them, freeTime, onClose, onProp
   const [loading, setLoading] = useState(true);
   const [proposing, setProposing] = useState<string | null>(null);
 
+  const [error, setError] = useState('');
+  const request = useRef<{ title: string; id: string }>();
   const given = firstName(them.displayName);
   const hasOverlap = freeTime.available && freeTime.overlapCount > 0;
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setError('');
     api<{ ideas: DateIdea[] }>(
       `/api/matches/${matchId}/date-ideas?activity=${activity}&budget=${budget}&venue=${venue}`,
     )
-      .then((data) => setIdeas(data.ideas))
-      .catch(() => setIdeas([]))
-      .finally(() => setLoading(false));
+      .then((data) => { if (active) setIdeas(data.ideas); })
+      .catch(() => { if (active) { setIdeas([]); setError('Could not load ideas. Try a different activity.'); } })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [matchId, activity, budget, venue]);
 
   async function propose(idea: DateIdea) {
+    if (proposing) return;
+    setError('');
+    if (request.current?.title !== idea.title) request.current = { title: idea.title, id: crypto.randomUUID() };
     setProposing(idea.title);
     try {
       const data = await api<{ plan: DatePlan }>(`/api/matches/${matchId}/plans`, {
         method: 'POST',
         body: {
+          clientId: request.current.id,
           activity: idea.activity,
           title: idea.title,
           description: idea.description,
@@ -52,6 +62,8 @@ export default function PlanDatePanel({ matchId, them, freeTime, onClose, onProp
       });
       onProposed(data.plan);
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send that plan.');
     } finally {
       setProposing(null);
     }
@@ -60,13 +72,12 @@ export default function PlanDatePanel({ matchId, them, freeTime, onClose, onProp
   if (!meta) return null;
 
   return (
-    <>
-      <div className="overlay" onClick={onClose} />
-      <div className="sheet">
+    <Dialog label="Plan a date" onClose={onClose} busy={!!proposing}>
         <div className="sheet-grip" />
 
         <h2 className="page-title" style={{ marginTop: 0 }}>Plan a date</h2>
 
+        {error && <p className="error-box" role="alert">{error}</p>}
         {hasOverlap ? (
           <>
             <div className="freetime-line" style={{ marginBottom: 10 }}>
@@ -166,7 +177,6 @@ export default function PlanDatePanel({ matchId, them, freeTime, onClose, onProp
         <button className="btn btn-ghost" type="button" onClick={onClose} style={{ marginTop: 8 }}>
           Close
         </button>
-      </div>
-    </>
+    </Dialog>
   );
 }

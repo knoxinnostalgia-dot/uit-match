@@ -4,6 +4,7 @@ import { computeCompatibility } from '../compatibility.js';
 import { all, get, nowIso, pairKey, run, transaction } from '../db.js';
 import { freeTimeFor } from '../freetime.js';
 import { listEligibleRows } from '../pool.js';
+import { budget } from '../limits.js';
 import { publicProfile } from '../util.js';
 
 export const discoverRouter = Router();
@@ -64,7 +65,7 @@ discoverRouter.get('/discover', requireAuth, (req, res) => {
   res.json({ cards });
 });
 
-discoverRouter.post('/swipes/rewind', requireAuth, (req, res) => {
+discoverRouter.post('/swipes/rewind', requireAuth, throttle(12), (req, res) => {
   const me = requireOwnProfile(req, res);
   if (!me) return;
 
@@ -80,7 +81,7 @@ discoverRouter.post('/swipes/rewind', requireAuth, (req, res) => {
   res.json({ ok: true, restoredId: last.target_id });
 });
 
-discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
+discoverRouter.post('/swipes', requireAuth, throttle(60), budget('swipe'), (req, res) => {
   const me = requireOwnProfile(req, res);
   if (!me) return;
 
@@ -99,7 +100,11 @@ discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
   if (!target) return res.status(404).json({ error: 'That profile is no longer available.' });
   const card = publicProfile(target);
   const { sparkPhoto, sparkPrompt } = req.body;
-  let sparkNote = String(req.body.sparkNote || '').trim().slice(0, 120) || null;
+  if ((sparkPrompt != null && sparkPhoto != null) ||
+      (req.body.sparkNote != null && (typeof req.body.sparkNote !== 'string' || req.body.sparkNote.length > 120))) {
+    return res.status(400).json({ error: 'Choose one highlight and keep your note under 120 characters.' });
+  }
+  let sparkNote = req.body.sparkNote?.trim() || null;
   if (sparkPrompt != null) {
     if (!Number.isInteger(sparkPrompt) || !card.prompts[sparkPrompt]) return res.status(400).json({ error: 'That prompt is unavailable.' });
     sparkNote = 'Liked your answer to “' + card.prompts[sparkPrompt].question + '”' + (sparkNote ? ': ' + sparkNote : '');
@@ -108,7 +113,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
     sparkNote ||= 'Liked your photo';
   }
   const match = transaction(() => {
-    run(
+    const inserted = run(
       `INSERT INTO swipes (swiper_id, target_id, action, created_at, spark_note, spark_photo)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (swiper_id, target_id) DO NOTHING`,
@@ -120,7 +125,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
       action === 'pass' ? null : sparkPhoto ?? null,
     );
 
-    if (action === 'pass') return null;
+    if (!inserted.changes || action === 'pass') return null;
 
     const reciprocal = get(
       `SELECT 1 FROM swipes WHERE swiper_id = ? AND target_id = ? AND action IN ('like', 'superlike')`,
@@ -138,6 +143,7 @@ discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
       nowIso(),
     );
     const match = get('SELECT * FROM matches WHERE user_a = ? AND user_b = ?', userA, userB);
+    if (match.closed_at) return null;
     dropSparkMessages(match.id, req.user.id, targetId);
 
     return match;

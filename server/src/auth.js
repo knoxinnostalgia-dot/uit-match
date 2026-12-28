@@ -26,8 +26,10 @@ export function normalizeEmail(email) {
 
 /** Domain eligibility only. This does not verify control of a mailbox. */
 export function checkCampusEmail(email) {
-  const normalized = normalizeEmail(email);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+  const normalized = typeof email === 'string' ? normalizeEmail(email) : '';
+  // Accept one simple campus mailbox, never an address list or a display-name header.
+  if (normalized.length > 254 || normalized.includes('..') ||
+      !/^[a-z0-9_+-](?:[a-z0-9._+-]{0,62}[a-z0-9_+-])?@[a-z0-9.-]+\.[a-z]{2,}$/.test(normalized)) {
     return { ok: false, error: 'Enter a valid email address.' };
   }
   const domain = normalized.split('@')[1];
@@ -40,10 +42,24 @@ export function checkCampusEmail(email) {
   return { ok: true, email: normalized };
 }
 
-const digest = value => crypto.createHash('sha256').update(value).digest('hex');
-const cookieOptions = {
-  httpOnly: true, sameSite: 'strict', path: '/uploads', secure: Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production'),
+export const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+export const cookieOptions = {
+  httpOnly: true, sameSite: 'strict', path: '/api', secure: Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production'),
 };
+const mediaOptions = { ...cookieOptions, path: '/uploads' };
+
+// Local fixture sessions use a separate namespace even on the same hostname.
+export function cookieName(name) {
+  return process.env.NODE_ENV === 'test' && process.env.DB_PATH === ':memory:' && process.env.UIT_PREVIEW === '1'
+    ? 'demo_' + name : name;
+}
+
+export function cookie(req, name) {
+  name = cookieName(name);
+  const part = req.headers.cookie?.split(/;\s*/).find(item => item.startsWith(name + '='));
+  const value = part?.slice(name.length + 1);
+  return value && /^[\w-]{43}$/.test(value) ? value : null;
+}
 
 // Revocable sessions. Browser image requests receive an independent, read-only
 // credential scoped to /uploads. It is never accepted by the JSON API.
@@ -54,37 +70,58 @@ export function createSession(userId, res) {
   run('DELETE FROM sessions WHERE expires_at <= ?', nowIso());
   run('INSERT INTO sessions (token, user_id, created_at, expires_at, media_key) VALUES (?, ?, ?, ?, ?)',
     digest(token), userId, nowIso(), new Date(Date.now() + maxAge).toISOString(), digest(media));
-  res.cookie('uit_media', media, { ...cookieOptions, maxAge });
-  return token;
+  res.cookie(cookieName('uit_media'), media, { ...mediaOptions, maxAge });
+  res.cookie(cookieName('uit_session'), token, { ...cookieOptions, maxAge });
 }
 
 export function destroySession(token, res) {
   run('DELETE FROM sessions WHERE token = ?', digest(token));
-  res.clearCookie('uit_media', cookieOptions);
+  res.clearCookie(cookieName('uit_media'), mediaOptions);
+  res.clearCookie(cookieName('uit_session'), cookieOptions);
+}
+
+export function sessionUser(req) {
+  const token = cookie(req, 'uit_session');
+  if (!token) return null;
+  const user = get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
+    WHERE s.token = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
+    digest(token), nowIso());
+  return user && checkCampusEmail(user.email).ok ? user : null;
 }
 
 export function requireAuth(req, res, next) {
-  const token = req.get('authorization')?.match(/^Bearer ([\w-]+)$/)?.[1];
-  const user = token && get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
-    WHERE s.token = ? AND s.expires_at > ? AND u.suspended_at IS NULL`, digest(token), nowIso());
-  if (!user) return res.status(401).json({ error: 'Sign in to continue.' });
+  const user = sessionUser(req);
+  // If the active cookie changed in another tab, never execute the old tab's
+  // queued actions (or return a new account's data) under the new identity.
+  if (!user || req.get('X-UIT-Viewer') !== String(user.id)) {
+    return res.status(401).json({ error: 'Sign in to continue.', code: 'SESSION_ENDED' });
+  }
   req.user = user;
-  req.token = token;
+  req.token = cookie(req, 'uit_session');
   next();
 }
 
 export function mediaViewer(req) {
-  const media = req.headers.cookie?.match(/(?:^|;\s*)uit_media=([\w-]+)/)?.[1];
+  const media = cookie(req, 'uit_media');
   if (!media) return null;
-  return get(`SELECT u.id FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.media_key = ? AND s.expires_at > ? AND u.suspended_at IS NULL`, digest(media), nowIso())?.id;
+  const user = get(`SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.media_key = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
+    digest(media), nowIso());
+  return user && checkCampusEmail(user.email).ok ? user.id : null;
+}
+
+// Both an out-of-band owner choice AND a reviewed role record are required.
+// Never infer privilege from an email address or registration order.
+export function isOwner(id) {
+  return process.env.UIT_OWNER_ID === String(id) &&
+    Boolean(get("SELECT 1 FROM moderators WHERE user_id=? AND approved_at IS NOT NULL AND approved_at<>''", id));
 }
 
 // Single-process burst protection for expensive sign-in and upload work.
-export function throttle(limit, ms = 60000) {
+export function throttle(limit, ms = 60000, identify = req => req.user?.id ?? req.ip) {
   const attempts = new Map();
   return function (req, res, next) {
-    const key = req.user?.id ?? req.ip;
+    const key = identify(req);
     const now = Date.now();
     for (const [id, entry] of attempts) if (entry.until <= now) attempts.delete(id);
     const entry = attempts.get(key) || { count: 0, until: now + ms };

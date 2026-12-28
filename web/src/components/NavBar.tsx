@@ -1,76 +1,50 @@
-import SoundToggle from './SoundToggle';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { api } from '../api';
-import BrandMark from './BrandMark';
-import { photoUrl } from '../names';
+import { useVisibleRefresh } from '../refresh';
 import { useAuth } from '../state';
-import type { MatchSummary } from '../types';
+import { photoUrl } from '../names';
+import BrandMark from './BrandMark';
+import Glyph from './Glyph';
+import SoundToggle from './SoundToggle';
 
-const LINKS = [
-  { to: '/discover', label: 'Discover' },
-  { to: '/admirers', label: 'Likes' },
-  { to: '/matches', label: 'Matches' },
-  { to: '/free-time', label: 'Timetable' },
-  { to: '/profile', label: 'Profile' },
-];
+const links = [
+  ['/discover', 'Discover', 'discover'],
+  ['/admirers', 'Likes', 'likes'],
+  ['/matches', 'Matches', 'matches'],
+  ['/free-time', 'Free time', 'time'],
+  ['/profile', 'Profile', 'profile'],
+] as const;
 
 export default function NavBar() {
   const { profile, signOut, moderator } = useAuth();
-  const [unread, setUnread] = useState(0);
-  const [admirers, setAdmirers] = useState(0);
+  const [counts, setCounts] = useState({ unread: 0, likes: 0 });
+  const [issue, setIssue] = useState('');
+  useVisibleRefresh(async () => {
+    const data = await api<typeof counts>('/api/notifications');
+    setCounts(data);
+  }, 30000, 90000, 'badges');
 
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      Promise.all([
-        api<{ matches: MatchSummary[] }>('/api/matches'),
-        api<{ count: number }>('/api/admirers'),
-      ])
-        .then(([inbox, crush]) => {
-          if (!active) return;
-          setUnread(inbox.matches.reduce((sum, m) => sum + m.unread, 0));
-          setAdmirers(crush.count);
-        })
-        .catch(() => undefined);
-
-    load();
-    const timer = setInterval(load, 8000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-  return (
-    <header className="site-header">
-      <NavLink to="/discover" className="brand">
-        <BrandMark />
-        <span>
-          UIT Match
-          <small>University of Information Technology</small>
-        </span>
-      </NavLink>
-
-      <nav className="site-nav">
-        {LINKS.map((link) => (
-          <NavLink key={link.to} to={link.to} className={({ isActive }) => (isActive ? 'active' : '')}>
-            {link.label}
-            {link.to === '/matches' && unread > 0 && <span className="nav-badge">{unread}</span>}
-            {link.to === '/admirers' && admirers > 0 && <span className="nav-badge">{admirers}</span>}
-          </NavLink>
-        ))}
-        {moderator && <NavLink to="/moderation">Review</NavLink>}
-      </nav>
-
-      <div className="site-user">
-        <SoundToggle />
+  return <header className="site-header">
+    <NavLink to="/discover" className="brand"><BrandMark /><span>UIT <em>Match</em></span></NavLink>
+    <nav className="site-nav" aria-label="Main">
+      {links.map(([to, label, icon]) => {
+        const count = icon === 'matches' ? counts.unread : icon === 'likes' ? counts.likes : 0;
+        return <NavLink key={to} to={to} className={({ isActive }) => isActive ? 'active' : ''}>
+          <Glyph name={icon} /><span>{label}</span>
+          {count > 0 && <span className="nav-badge" aria-label={count + ' unread'}>{count > 99 ? '99+' : count}</span>}
+        </NavLink>;
+      })}
+    </nav>
+    <div className="site-user">
+      {moderator && <NavLink to="/moderation" aria-label="Review reports" className="glass-icon"><Glyph name="safety" /></NavLink>}
+      <SoundToggle />
+      <NavLink to="/profile" className="profile-link" aria-label="My profile">
         <img className="avatar sm" src={photoUrl(profile?.photos, profile?.displayName)} alt="" />
-        <span>{profile?.displayName}</span>
-        <button type="button" className="link-btn" onClick={signOut}>
-          Sign out
-        </button>
-      </div>
-    </header>
-  );
+      </NavLink>
+      <button type="button" className="glass-icon" aria-label="Sign out" title="Sign out"
+        onClick={() => signOut().catch(() => setIssue('Sign out failed. Reconnect and try again.'))}><Glyph name="leave" /></button>
+    </div>
+    {issue && <button role="alert" className="error-box" onClick={() => setIssue('')}>{issue}</button>}
+  </header>;
 }

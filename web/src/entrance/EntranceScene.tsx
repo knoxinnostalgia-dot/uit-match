@@ -1,11 +1,11 @@
-import { Canvas, useFrame, useLoader } from '@react-three/fiber';
+import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { Group, Mesh, TextureLoader, SRGBColorSpace, type DirectionalLight, type PointLight, PCFShadowMap } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { animateTissue, createHeartMaterial, createVesselMaterial } from './heartMaterial';
 import { buildReliefs } from './handPose';
-import { Aura, Motes } from './Atmosphere';
+import { ContactLight, Motes } from './Atmosphere';
 import { beatAt, CONTACT, HOLD, reach, revealHands, smoothstep, turn } from './slides';
 
 interface SceneProps {
@@ -78,7 +78,7 @@ function Heart({ progress, onReady }: SceneProps) {
     model.arteries.emissiveIntensity = 0.15 + beat * 0.81;
     model.muscle.emissive.setRGB(0.078 * beat, 0.006 * beat, 0.002 * beat);
   });
-  return <group ref={root}><primitive object={model.heart} /><Aura heart progress={progress} /></group>;
+  return <group ref={root}><primitive object={model.heart} /></group>;
 }
 
 function handScale(width: number, height: number) {
@@ -143,7 +143,7 @@ function ResolutionBudget() {
     const window = sample.current;
     window.elapsed += delta;
     if (++window.frames < 45) return;
-    if (window.elapsed > 1.35) setDpr(Math.max(1, viewport.dpr - 0.25));
+    if (window.elapsed > 1.9) setDpr(Math.max(1, viewport.dpr - 0.25));
     window.elapsed = 0;
     window.frames = 0;
   });
@@ -198,19 +198,58 @@ function Studio({ progress }: Pick<SceneProps, 'progress'>) {
   );
 }
 
+// Idle motion can run at film cadence on a phone. Gestures still get one
+// render per display frame, and a hidden document schedules no new frames.
+function FrameBudget({ progress }: Pick<SceneProps, 'progress'>) {
+  const invalidate = useThree(state => state.invalidate);
+  useEffect(() => {
+    const coarse = window.matchMedia('(pointer: coarse), (max-width: 760px)');
+    let frame = 0;
+    let last = 0;
+    let previous = progress.current;
+    let activeUntil = 0;
+    function tick(now: number) {
+      if (document.hidden) return;
+      if (progress.current !== previous) {
+        previous = progress.current;
+        activeUntil = now + 420;
+      }
+      const fps = now < activeUntil ? 60 : coarse.matches ? 30 : 48;
+      if (now - last >= 1000 / fps - 1) {
+        last = now;
+        invalidate();
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    function resume() {
+      cancelAnimationFrame(frame);
+      if (!document.hidden) frame = requestAnimationFrame(tick);
+    }
+    resume();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [invalidate, progress]);
+  return null;
+}
+
 export default function EntranceScene(props: SceneProps) {
   return (
     <Canvas
+      frameloop="demand"
       shadows={{ type: PCFShadowMap }}
       orthographic
       camera={{ position: [0, 0, 2000], near: 1, far: 4000, zoom: 1 }}
-      gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
-      dpr={[1, 1.6]}
+      gl={{ antialias: true, alpha: true, powerPreference: 'default' }}
+      dpr={[1, window.matchMedia('(pointer: coarse)').matches ? 1.35 : 1.6]}
     >
+      <FrameBudget progress={props.progress} />
       <ResolutionBudget />
       <Studio progress={props.progress} />
       <Motes progress={props.progress} />
-      <Aura progress={props.progress} />
+      <ContactLight progress={props.progress} />
       <Suspense fallback={null}><Heart {...props} /></Suspense>
       <Suspense fallback={null}><Hands {...props} /></Suspense>
     </Canvas>

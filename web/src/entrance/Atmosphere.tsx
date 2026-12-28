@@ -1,7 +1,7 @@
 import { useFrame } from '@react-three/fiber';
 import { useMemo, useRef, type MutableRefObject } from 'react';
 import { AdditiveBlending, Color, Mesh, Vector2 } from 'three';
-import { beatPeriod, CONTACT, revealHands, smoothstep } from './slides';
+import { CONTACT, revealHands, smoothstep } from './slides';
 
 type Playhead = { progress: MutableRefObject<number> };
 
@@ -21,37 +21,31 @@ const glowFragment = `
   }
 `;
 
-export function Aura({ progress, heart = false }: Playhead & { heart?: boolean }) {
+export function ContactLight({ progress }: Playhead) {
   const ref = useRef<Mesh>(null);
   const began = useRef(-1);
   const uniforms = useMemo(() => ({
-    tint: { value: new Color(heart ? '#ff7359' : '#ffbb63') },
-    age: { value: 0 }, energy: { value: 0 }, star: { value: heart ? 0 : 1 },
-  }), [heart]);
+    tint: { value: new Color('#ffbb63') },
+    age: { value: 0 }, energy: { value: 0 }, star: { value: 1 },
+  }), []);
 
   useFrame(({ size }) => {
     const t = performance.now() / 1000;
     const p = progress.current;
-    if (heart) {
-      const age = ((t) / beatPeriod + 0.79) % 1;
-      uniforms.age.value = age;
-      uniforms.energy.value = (0.58 + 0.39 * Math.exp(-age * 4)) * (1 - smoothstep(0.46, 0.74, p));
-    } else {
-      if (p < CONTACT) began.current = -1;
-      else if (began.current < 0) began.current = t;
-      const age = began.current < 0 ? 1 : Math.min(1, (t - began.current) / 1.45);
-      const flash = (1 - age) ** 3;
-      ref.current!.scale.setScalar(Math.min(size.width * 0.91, size.height * 1.18) * (0.57 + 0.6 * flash));
-      uniforms.age.value = age;
-      uniforms.energy.value = (0.29 * smoothstep(1.41, CONTACT, p) + flash * 0.5) * smoothstep(1.2, CONTACT, p);
-    }
+    if (p < CONTACT) began.current = -1;
+    else if (began.current < 0) began.current = t;
+    const age = began.current < 0 ? 1 : Math.min(1, (t - began.current) / 1.45);
+    const flash = (1 - age) ** 3;
+    ref.current!.scale.setScalar(Math.min(size.width * 0.91, size.height * 1.18) * (0.57 + 0.6 * flash));
+    uniforms.age.value = age;
+    uniforms.energy.value = (0.29 * smoothstep(1.41, CONTACT, p) + flash * 0.5) * smoothstep(1.2, CONTACT, p);
     ref.current!.visible = uniforms.energy.value > 0.001;
   });
   return (
-    <mesh ref={ref} position-z={heart ? -1.4 : 0} scale={heart ? 3.15 : 1} renderOrder={heart ? 0 : 3}>
+    <mesh ref={ref} renderOrder={3}>
       <planeGeometry />
       <shaderMaterial uniforms={uniforms} blending={AdditiveBlending} transparent depthWrite={false}
-        depthTest={!!heart} fragmentShader={glowFragment}
+        depthTest={false} fragmentShader={glowFragment}
         vertexShader={`varying vec2 v;
           void main(){ v = uv * 2. - 1.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`} />
     </mesh>

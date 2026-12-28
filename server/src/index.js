@@ -20,6 +20,7 @@ import {
   VENUES,
 } from './config.js';
 import { beginRequest, initDb, persistIfDirty, persistenceMode, runExclusive, usesBlob } from './db.js';
+import { deliveryReady } from './verification.js';
 import { authRouter } from './routes/auth.js';
 import { discoverRouter } from './routes/discover.js';
 import { matchesRouter } from './routes/matches.js';
@@ -28,8 +29,32 @@ import { profileRouter, servePhoto } from './routes/profile.js';
 
 const app = express();
 
-app.use(express.json({ limit: '1mb' }));
-app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
+app.disable('x-powered-by');
+app.disable('etag');
+app.use((_req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  });
+  next();
+});
+app.use(['/api', '/uploads'], (req, res, next) => {
+  res.set({ 'Cache-Control': 'private, no-store', 'Cross-Origin-Resource-Policy': 'same-origin' });
+  if (req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
+  next();
+});
+app.use('/api', (req, res, next) => {
+  // A custom header on mutations (including multipart) forces a preflight
+  // from other origins. This app never enables cross-origin credential sharing.
+  if (!['GET', 'HEAD'].includes(req.method) && req.get('X-UIT-Request') !== '1') {
+    return res.status(403).json({ error: 'Use the UIT Match app to continue.' });
+  }
+  next();
+});
+app.use(express.json({ limit: '32kb' }));
 
 /**
  * Reload sqlite from Blob, then save it again before the response leaves.
@@ -62,11 +87,11 @@ app.use((req, res, next) => {
             finish();
           })
           .catch((err) => {
-            console.error('Could not save database:', err.message);
+            console.error('Could not save database.');
             if (!res.headersSent) {
               res.statusCode = err.status || 503;
               res.setHeader('content-type', 'application/json; charset=utf-8');
-              origEnd(JSON.stringify({ error: err.message || 'Could not save your account. Please try again.' }));
+              origEnd(JSON.stringify({ error: 'Could not save your account. Please try again.' }));
             } else {
               origEnd(...args);
             }
@@ -87,6 +112,8 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, persistence: persiste
 /** Everything the client needs to render pickers, kept in one place. */
 app.get('/api/meta', (_req, res) => {
   res.json({
+    emailDelivery: deliveryReady(app),
+    preview: app.locals.preview === true,
     majors: MAJORS,
     intentions: INTENTIONS,
     prompts: PROMPTS,
@@ -121,17 +148,17 @@ if (fs.existsSync(distDir)) {
 
 app.use((err, _req, res, _next) => {
   const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : err.name === 'MulterError' ? 400 : 500);
-  if (status >= 500) console.error(err);
-  res.status(status).json({ error: status >= 500 ? 'Something went wrong. Please try again.' : err.message });
+  if (status >= 500) console.error('Request failed', status);
+  const error = err.code === 'LIMIT_FILE_SIZE' ? 'Choose a photo smaller than 4 MB.'
+    : status === 413 ? 'That request is too large.'
+    : status >= 500 ? 'Something went wrong. Please try again.' : 'Check your request and try again.';
+  res.status(status).json({ error });
 });
 
+// Never use ephemeral SQLite or whole-database Blob snapshots as a hosted
+// source of truth. A transactional adapter is required before staging.
+if (process.env.VERCEL || usesBlob()) throw new Error('Hosted storage is not enabled in this local build.');
 await initDb();
-
-if (process.env.VERCEL && !usesBlob()) {
-  console.error(
-    'BLOB_READ_WRITE_TOKEN is missing. Accounts created on this deployment will not survive the next request.',
-  );
-}
 
 export default app;
 

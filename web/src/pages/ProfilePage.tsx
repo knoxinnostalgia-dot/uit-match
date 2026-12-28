@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { api } from '../api';
 import DeleteAccount from '../components/DeleteAccount';
 import FilterFields from '../components/FilterFields';
@@ -11,9 +11,11 @@ import { useAuth } from '../state';
 import type { OwnProfile, Preference } from '../types';
 
 export default function ProfilePage() {
-  const { profile, meta, refreshProfile, setProfile, email } = useAuth();
+  const { profile, meta, refreshProfile, setProfile, emailVerified } = useAuth();
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const { hash } = useLocation();
+  const section = ['#account','#visibility','#filters'].includes(hash) ? hash : '#about';
   const personal = usePersonalFields(profile);
   const [filters, setFilters] = useState(profile?.filters ?? {});
   const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
@@ -84,14 +86,19 @@ export default function ProfilePage() {
     <>
       <header className="page-hero">
         <div>
-          <p className="eyebrow">Your profile</p>
+          <p className="eyebrow">{profile.paused ? 'Discovery paused' : 'Visible in discovery'}</p>
           <h1 className="page-title">{profile.displayName}, {profile.age}</h1>
-          <p className="page-sub">{email} · Email ownership unverified</p>
+          <p className="page-sub">{meta.preview ? 'Fictional demo profile' : emailVerified ? 'Campus email confirmed' : 'Email verification pending'} · Only visible to you</p>
         </div>
       </header>
 
-      <div className="profile-layout">
-        <section className="panel">
+      <div className="quick-links" data-active={section.slice(1)}>
+        <Link to="#about">About me</Link><Link to="#filters">Filters</Link>
+        <Link to="#visibility">Privacy</Link><Link to="#account">Account</Link>
+      </div>
+      <div className={'profile-layout' + (section !== '#about' ? ' single' : '')}>
+        <section className="panel profile-form" onChange={() => setStatus('')}>
+        <div hidden={section !== '#about'} id="about">
           <p className="section-title" style={{ marginTop: 0 }}>Photos</p>
         <div className="photo-grid">
           {profile.photos.map((url) => (
@@ -153,6 +160,8 @@ export default function ProfilePage() {
           </div>
         </div>
 
+        </div>
+        <div hidden={section !== '#filters'}>
         <p className="section-title">Who you see</p>
         <div className="field">
           <label className="label" htmlFor="pref">Show me</label>
@@ -175,6 +184,8 @@ export default function ProfilePage() {
         </div>
 
         <FilterFields meta={meta} value={filters} onChange={setFilters} />
+        </div>
+        <div id="visibility" hidden={section !== '#visibility'}>
         <Visibility fields={personal} existing={profile.consented} />
         <Link to="/free-time" className="match-row" style={{ marginTop: 6 }}>
           <span style={{ fontSize: 13, width: 40, textAlign: 'center', fontWeight: 800 }}>FT</span>
@@ -187,15 +198,20 @@ export default function ProfilePage() {
           <span className="muted">›</span>
         </Link>
 
+        </div>
+        <div className="save-bar" hidden={section === '#account'}>
         <button className={`btn${busy ? ' is-busy' : ''}`} type="button" onClick={save} disabled={busy} style={{ marginTop: 16 }}>
           {busy ? 'Saving…' : 'Save changes'}
         </button>
         <div role="status" className={`save-state${status === 'Saved' ? ' ok' : ''}`}>
           {status && `${status === 'Saved' ? '✓ ' : ''}${status}`}
         </div>
-        <DeleteAccount />
+        </div>
+        <div id="account" hidden={section !== '#account'}><p className="section-title">Account settings</p>
+          <p>Your email and birthdate are private. You can pause discovery under Privacy without losing your chats.</p>
+          <DeleteAccount /></div>
         </section>
-        <aside className="live-preview">
+        <aside className="live-preview" hidden={section !== '#about'}>
           <p className="eyebrow">How others see you</p>
           <ProfilePreview
             name={displayName}

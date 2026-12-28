@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useVisibleRefresh } from '../refresh';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import StageLoader from '../components/StageLoader';
@@ -10,25 +11,16 @@ export default function MatchesPage() {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      api<{ matches: MatchSummary[] }>('/api/matches')
-        .then((data) => {
-          if (active) { setError(false); setMatches(data.matches); }
-        })
-        .catch(() => { if (active) setError(true); })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
-
-    load();
-    const timer = setInterval(load, 6000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
+  useVisibleRefresh(async () => {
+    try {
+      const data = await api<{ matches: MatchSummary[] }>('/api/matches');
+      setError(false);
+      setMatches(data.matches);
+      return data.matches[0]?.lastMessage?.createdAt !== matches[0]?.lastMessage?.createdAt;
+    } catch {
+      setError(true);
+    } finally { setLoading(false); }
+  }, 10000, 45000);
 
   const newMatches = matches.filter((match) => !match.lastMessage);
   const yourTurn = matches.filter((match) => match.lastMessage && !match.lastMessage.mine);
@@ -41,7 +33,7 @@ export default function MatchesPage() {
           <p className="eyebrow">Inbox</p>
           <h1 className="page-title">Matches</h1>
           <p className="page-sub">
-            People you both liked on Discover. Open chat, or the Profile tab for photos, bio, and shared lecture gaps.
+            Your mutual likes and private conversations.
           </p>
         </div>
       </header>
@@ -52,7 +44,7 @@ export default function MatchesPage() {
         <div className="empty-panel">
           <span className="big">♥</span>
           <strong>No matches yet</strong>
-          <p className="muted">When two real students like each other, they show up here.</p>
+          <p className="muted">When you both like each other, you can start a conversation here.</p>
           <Link to="/discover" className="btn btn-sm" style={{ width: 'auto', textDecoration: 'none' }}>
             Go to Discover
           </Link>
@@ -137,7 +129,7 @@ function MatchRow({ match }: { match: MatchSummary }) {
         </div>
       </div>
       {match.freeTime.available && match.freeTime.overlapCount > 0 && (
-        <span className="pill">{match.freeTime.overlapCount} gaps</span>
+        <span className="pill">{match.freeTime.overlapCount} {match.freeTime.overlapCount === 1 ? 'gap' : 'gaps'}</span>
       )}
     </Link>
   );

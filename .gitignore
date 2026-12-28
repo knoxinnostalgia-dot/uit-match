@@ -10,3 +10,24 @@ server/uploads/
 !.env.example
 
 *.log
+
+# Local tools, certificates, identity, exports, test captures and provider state
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.pfx
+*.key
+*.crt
+*.secret
+*.credentials
+*.har
+.vercel/
+.neon/
+.envrc
+.npmrc
+secrets/
+private/
+test-results/
+playwright-report/
+work/

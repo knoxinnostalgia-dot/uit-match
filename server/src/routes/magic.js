@@ -5,7 +5,7 @@ import { chemistryStory } from '../chemistry.js';
 import { computeCompatibility } from '../compatibility.js';
 import { all, get, run } from '../db.js';
 import { freeTimeFor, overlapCells } from '../freetime.js';
-import { hashString, listEligibleRows } from '../pool.js';
+import { activePair, hashString, listEligibleRows } from '../pool.js';
 import { publicProfile } from '../util.js';
 
 export const magicRouter = Router();
@@ -120,6 +120,18 @@ magicRouter.get('/fate', requireAuth, (req, res) => {
   });
 });
 
+// Badge refreshes never return profiles or message previews.
+magicRouter.get('/notifications', requireAuth, (req, res) => {
+  const me = requireOwnProfile(req, res);
+  if (!me) return;
+  const rows = all(`SELECT m.user_a, m.user_b, COUNT(*) AS n FROM messages msg
+    JOIN matches m ON msg.match_id=m.id
+    WHERE (m.user_a=? OR m.user_b=?) AND m.closed_at IS NULL AND msg.sender_id<>? AND msg.read_at IS NULL
+    GROUP BY m.id`, req.user.id, req.user.id, req.user.id);
+  const unread = rows.reduce((n, row) => activePair(row.user_a, row.user_b) ? n + row.n : n, 0);
+  res.json({ unread, likes: listEligibleRows(req.user.id, me, { incoming: true }).length });
+});
+
 magicRouter.get('/admirers', requireAuth, (req, res) => {
   const me = requireOwnProfile(req, res);
   if (!me) return;
@@ -144,6 +156,7 @@ magicRouter.get('/serendipity', requireAuth, (req, res) => {
   const moments = [];
   for (const match of matches) {
     const otherId = match.user_a === req.user.id ? match.user_b : match.user_a;
+    if (!activePair(req.user.id, otherId)) continue;
     const cells = overlapCells(req.user.id, otherId);
     if (!cells) continue;
     const hit = cells.find((cell) => cell.day === now.dayIndex && cell.slot === now.slot.key);

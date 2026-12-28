@@ -10,6 +10,7 @@ import '@fontsource-variable/cormorant-garamond/wght-italic.css';
 import './styles.css';
 import './auth.css';
 import './experience.css';
+import './glass.css';
 import './interactions';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

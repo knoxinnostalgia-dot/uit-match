@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { clamp01, CONTACT, HOLD, reach, revealHands, smoothstep, stage, stops } from './slides';
+import { beatPeriod, clamp01, CONTACT, HOLD, reach, revealHands, smoothstep, stage, stops } from './slides';
 import SoundToggle from '../components/SoundToggle';
 import { listenToIntro, useSound } from '../sound';
 
@@ -15,6 +15,25 @@ class SceneBoundary extends Component<{ children: ReactNode; onError: () => void
 function initialProgress() {
   const p = Number(new URLSearchParams(window.location.search).get('p'));
   return Number.isFinite(p) ? Math.max(0, Math.min(1.98, p)) : 0;
+}
+
+// Align each new wave with beatAt()'s primary peak on the document timeline.
+function HaloLight() {
+  const light = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const wave = light.current!.animate([
+      { offset: 0, transform: 'scale(.59)', opacity: 0 },
+      { offset: .16, transform: 'scale(.59)', opacity: 0 },
+      { offset: .21, transform: 'scale(.72)', opacity: .87 },
+      { offset: .42, transform: 'scale(.97)', opacity: .66 },
+      { offset: .68, transform: 'scale(1.18)', opacity: .27 },
+      { offset: .94, transform: 'scale(1.36)', opacity: 0 },
+      { offset: 1, transform: 'scale(1.36)', opacity: 0 },
+    ], { duration: beatPeriod * 1000, iterations: Infinity });
+    wave.startTime = 0;
+    return () => wave.cancel();
+  }, []);
+  return <i ref={light} />;
 }
 
 function Arrow() {
@@ -40,7 +59,7 @@ export default function Entrance({ children }: { children: ReactNode }) {
   const drag = useRef<{ id: number; y: number; start: number } | null>(null);
   const [loaded, setLoaded] = useState([false, false]);
   const [failed, setFailed] = useState(() => !window.WebGL2RenderingContext);
-  const fallback = reduced || failed;
+  const fallback = reduced || failed || Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData);
   const audible = useSound();
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -209,6 +228,10 @@ export default function Entrance({ children }: { children: ReactNode }) {
         </div>
 
         <div className="entrance-scene" aria-hidden="true">
+          {/* Screen space deliberately isolates the halo from the model and camera. */}
+          <span className={fallback ? 'heart-halo' : 'heart-halo has-wave'} style={{ opacity: 1 - smoothstep(0.42, 0.74, value) }}>
+            {!fallback && <HaloLight />}
+          </span>
           {poster && <picture>
             <source media="(max-aspect-ratio: 49/50)" srcSet={`/entrance/${still}-mobile.webp`} />
             <img className={`entrance-still${second ? ' is-hand' : ''}`} alt="" src={`/entrance/${still}.webp`} />
@@ -231,7 +254,7 @@ export default function Entrance({ children }: { children: ReactNode }) {
             </svg>
             <span>UIT <em>Match</em></span>
           </div>
-          <SoundToggle />
+          <SoundToggle showStatus />
           <button className="entrance-skip" type="button" onClick={() => setLeaving(true)}>
             Skip intro <Arrow />
           </button>

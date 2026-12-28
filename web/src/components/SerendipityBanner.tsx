@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useVisibleRefresh } from '../refresh';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { firstName } from '../names';
@@ -7,22 +8,10 @@ import type { SerendipityMoment } from '../types';
 export default function SerendipityBanner() {
   const [moments, setMoments] = useState<SerendipityMoment[]>([]);
 
-  useEffect(() => {
-    let active = true;
-    const load = () =>
-      api<{ moments: SerendipityMoment[] }>('/api/serendipity')
-        .then((data) => {
-          if (active) setMoments(data.moments);
-        })
-        .catch(() => undefined);
-
-    load();
-    const timer = setInterval(load, 45000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
+  useVisibleRefresh(async () => {
+    const data = await api<{ moments: SerendipityMoment[] }>('/api/serendipity');
+    setMoments(data.moments);
+  }, 60000, 180000);
 
   if (moments.length === 0) return null;
   const top = moments[0];

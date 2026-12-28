@@ -1,3 +1,4 @@
+import { refreshCounts, useVisibleRefresh } from '../refresh';
 import { cue } from '../sound';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -28,49 +29,49 @@ export default function ChatPage() {
     searchParams.get('tab') === 'profile' ? 'profile' : 'chat',
   );
 
+  const [answering, setAnswering] = useState<number | null>(null);
+  const retry = useRef<{ body: string; clientId: string }>();
+  const inFlight = useRef(false);
   const threadRef = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
 
   const loadDetail = useCallback(() => {
     api<{ match: MatchDetail }>(`/api/matches/${matchId}`)
       .then((data) => setDetail(data.match))
-      .catch(() => navigate('/matches'));
+      .catch(err => {
+        if (err instanceof ApiError && [401, 404].includes(err.status)) navigate('/matches', { replace: true });
+        else setError('Could not open the conversation. Check your connection.');
+      });
   }, [matchId, navigate]);
 
   useEffect(loadDetail, [loadDetail]);
 
-  const pullMessages = useCallback(
-    (active = { current: true }) =>
-      api<{ messages: Message[] }>(`/api/matches/${matchId}/messages?after=${lastId.current}`)
-        .then((data) => {
-          if (!active.current || data.messages.length === 0) return;
-          lastId.current = Math.max(lastId.current, data.messages[data.messages.length - 1].id);
-          setMessages(current => {
-            const ids = new Set(current.map(m => m.id));
-            return [...current, ...data.messages.filter(m => !ids.has(m.id))].sort((a,b) => a.id - b.id);
-          });
-        })
-        .catch(err => {
-          if (!active.current) return;
-          if (err instanceof ApiError && [401, 404].includes(err.status)) navigate('/matches', { replace: true });
-          else setError('Could not refresh this conversation.');
-        }),
-    [matchId, navigate],
-  );
-
-  // Reset the cursor when switching conversations, otherwise a high lastId
-  // from the previous match would skip this thread's messages.
-  useEffect(() => {
-    const active = { current: true };
-    lastId.current = 0;
-    setMessages([]);
-    pullMessages(active);
-    const timer = setInterval(() => pullMessages(active), 2500);
-    return () => {
-      active.current = false;
-      clearInterval(timer);
-    };
-  }, [matchId, pullMessages]);
+  const pullMessages = useCallback(async () => {
+    if (tab !== 'chat' || document.hidden) return false;
+    try {
+      const data = await api<{ messages: Message[] }>(`/api/matches/${matchId}/messages?after=${lastId.current}`);
+      setError(current => current === 'Could not refresh this conversation.' ? '' : current);
+      if (!data.messages.length) return false;
+      const previous = lastId.current;
+      lastId.current = Math.max(previous, data.messages[data.messages.length - 1].id);
+      setMessages(current => {
+        const ids = new Set(current.map(m => m.id));
+        return [...current, ...data.messages.filter(m => !ids.has(m.id))].sort((a,b) => a.id - b.id);
+      });
+      if (data.messages.some(m => !m.mine)) {
+        refreshCounts();
+        if (previous || data.messages.some(m => /^(Suggested a plan|Accepted|Cannot make it):/.test(m.body))) loadDetail();
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && [401, 404].includes(err.status)) {
+        refreshCounts();
+        navigate('/matches', { replace: true });
+      } else setError('Could not refresh this conversation.');
+      return false;
+    }
+  }, [matchId, navigate, tab, loadDetail]);
+  useVisibleRefresh(pullMessages, 3500, 22500, tab + matchId);
 
   useEffect(() => {
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -79,7 +80,9 @@ export default function ChatPage() {
   async function send(event: FormEvent) {
     event.preventDefault();
     const body = draft.trim();
-    if (!body || sending) return;
+    if (!body || sending || inFlight.current) return;
+    inFlight.current = true;
+    if (retry.current?.body !== body) retry.current = { body, clientId: crypto.randomUUID() };
     setError('');
 
     setSending(true);
@@ -87,8 +90,9 @@ export default function ChatPage() {
     try {
       const data = await api<{ message: Message }>(`/api/matches/${matchId}/messages`, {
         method: 'POST',
-        body: { body },
+        body: retry.current,
       });
+      retry.current = undefined;
       cue('send');
       setMessages(current => current.some(m => m.id === data.message.id) ? current : [...current, data.message]);
       pullMessages();
@@ -96,14 +100,20 @@ export default function ChatPage() {
       setError(err instanceof Error ? err.message : 'Could not send.');
       setDraft(current => current || body);
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   }
 
   async function respond(plan: DatePlan, status: 'accepted' | 'declined') {
-    await api(`/api/plans/${plan.id}/respond`, { method: 'POST', body: { status } });
-    loadDetail();
-    pullMessages();
+    if (answering) return;
+    setAnswering(plan.id);
+    try {
+      await api(`/api/plans/${plan.id}/respond`, { method: 'POST', body: { status } });
+      loadDetail();
+      pullMessages();
+    } catch { setError('Could not update the plan. Refresh and try again.'); }
+    finally { setAnswering(null); }
   }
 
   function closePlanSheet() {
@@ -114,6 +124,7 @@ export default function ChatPage() {
     setSearchParams(next, { replace: true });
   }
 
+  if (!detail && error) return <div className="empty-panel"><p role="alert">{error}</p><button className="btn" onClick={loadDetail}>Try again</button></div>;
   if (!detail) return <StageLoader label="Opening chat…" />;
 
   const given = firstName(detail.profile.displayName);
@@ -254,7 +265,7 @@ export default function ChatPage() {
         )}
 
         {activePlans.length > 0 && (
-          <div style={{ marginTop: 14 }}>
+          <div className="plan-stack">
             <p className="section-title" style={{ marginTop: 0 }}>Date plans</p>
             {activePlans.map((plan) => (
               <div key={plan.id} className={`plan ${plan.status}`}>
@@ -273,8 +284,8 @@ export default function ChatPage() {
                 )}
                 {plan.status === 'proposed' && !plan.proposedByMe && (
                   <div style={{ display: 'flex', gap: 8, marginTop: 11 }}>
-                    <button className="btn btn-sm" type="button" onClick={() => respond(plan, 'accepted')}>Accept</button>
-                    <button className="btn btn-ghost btn-sm" type="button" onClick={() => respond(plan, 'declined')}>Can't make it</button>
+                    <button className="btn btn-sm" type="button" disabled={!!answering} onClick={() => respond(plan, 'accepted')}>Accept</button>
+                    <button className="btn btn-ghost btn-sm" type="button" disabled={!!answering} onClick={() => respond(plan, 'declined')}>Can't make it</button>
                   </div>
                 )}
                 {plan.status === 'proposed' && plan.proposedByMe && (
@@ -285,7 +296,7 @@ export default function ChatPage() {
           </div>
         )}
 
-        <div className="thread" ref={threadRef}>
+        <div className="thread" role="log" aria-label="Conversation" ref={threadRef}>
           <div className="chat-photo-card">
             <img src={photoUrl(detail.profile.photos, detail.profile.displayName)} alt="" />
             <p>You matched with {given}. Treat this conversation the way you would on campus.</p>
@@ -294,10 +305,10 @@ export default function ChatPage() {
             <p className="notice center">Say something when you're ready.</p>
           )}
           {messages.map((message) => {
-            const isSystem = /^(📅|✅|❌)/.test(message.body);
             return (
-              <div key={message.id} className={`bubble ${isSystem ? 'system' : message.mine ? 'mine' : 'them'}`}>
+              <div key={message.id} className={`bubble ${message.mine ? 'mine' : 'them'}`}>
                 {message.body}
+                <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
               </div>
             );
           })}
@@ -339,7 +350,7 @@ export default function ChatPage() {
           userId={detail.profile.userId}
           name={given}
           onClose={() => setShowSafety(false)}
-          onDone={() => navigate('/matches')}
+          onDone={() => { refreshCounts(); navigate('/matches', { replace: true }); }}
         />
       )}
     </>

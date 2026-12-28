@@ -1,3 +1,4 @@
+import Dialog from './Dialog';
 import { useNavigate } from 'react-router-dom';
 import { firstName, photoUrl } from '../names';
 import type { FreeTimeInfo, Profile, Spark } from '../types';
@@ -17,12 +18,11 @@ export default function MatchModal({ matchId, them, myPhoto, freeTime, sparks = 
   const hasOverlap = freeTime.available && freeTime.overlapCount > 0;
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <Dialog label="It’s a match" onClose={onClose} center>
         <p className="eyebrow">It’s a match</p>
-        <p className="match-title">You and {given} liked each other</p>
+        <p className="match-title">You &amp; {given}</p>
         <p className="muted" style={{ margin: 0, fontSize: 14 }}>
-          You both liked each other. Take it from here.
+          You both said yes. Say hello when you’re ready.
         </p>
 
         {sparks.length > 0 && (
@@ -69,17 +69,16 @@ export default function MatchModal({ matchId, them, myPhoto, freeTime, sparks = 
         )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 20 }}>
-          <button className="btn" type="button" onClick={() => navigate(`/matches/${matchId}?tab=profile`)}>
-            See full profile
+          <button className="btn" type="button" onClick={() => navigate(`/matches/${matchId}`)}>
+            Send a message
           </button>
-          <button className="btn btn-ghost" type="button" onClick={() => navigate(`/matches/${matchId}${hasOverlap ? '?plan=1' : ''}`)}>
-            {hasOverlap ? 'Plan a date' : 'Send a message'}
+          <button className="btn btn-ghost" type="button" onClick={() => navigate(`/matches/${matchId}${hasOverlap ? '?plan=1' : '?tab=profile'}`)}>
+            {hasOverlap ? 'Plan a date' : 'See full profile'}
           </button>
           <button className="btn btn-ghost" type="button" onClick={onClose}>
             Keep looking
           </button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

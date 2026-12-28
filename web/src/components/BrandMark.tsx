@@ -1,18 +1,7 @@
 export default function BrandMark({ size = 36 }: { size?: number }) {
-  return (
-    <svg
-      className="brand-mark"
-      width={size}
-      height={size}
-      viewBox="0 0 36 36"
-      aria-hidden="true"
-    >
-      <rect width="36" height="36" rx="11" fill="var(--surface-2)" />
-      <rect x="0.6" y="0.6" width="34.8" height="34.8" rx="10.4" fill="none" stroke="var(--accent)" strokeWidth="1.2" />
-      <path
-        d="M18 27.2s-8.4-5.2-8.4-10.4A4.2 4.2 0 0 1 18 14.2 4.2 4.2 0 0 1 26.4 16.8C26.4 22 18 27.2 18 27.2z"
-        fill="var(--accent)"
-      />
-    </svg>
-  );
+  return <svg className="brand-mark" width={size} height={size} aria-hidden viewBox="0 0 44 40"
+    fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+    <path d="M20 34C13 29 3 22 3 13 3 3 15 1 21 10 27 1 39 3 39 13c0 6-6 11-12 15-9 6-15 5-16 1-1-5 9-12 18-14" />
+    <path fill="currentColor" stroke="none" d="M34 16q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9" />
+  </svg>;
 }

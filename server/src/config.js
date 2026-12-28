@@ -24,7 +24,7 @@ export const ALLOWED_EMAIL_DOMAINS = (
 
 export const SESSION_TTL_DAYS = 30;
 export const MAX_PHOTOS = 6;
-export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 4_000_000;
 
 // Campus deployment options. See https://www.uit.edu.mm/degree-programs
 export const STUDY_YEARS = [1, 2, 3, 4];

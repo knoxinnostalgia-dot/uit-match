@@ -1,10 +1,11 @@
 import { Router } from 'express';
-import { adult, blocked } from '../pool.js';
-import { requireAuth, throttle } from '../auth.js';
+import { activePair, canActOn } from '../pool.js';
+import { budget } from '../limits.js';
+import { requireAuth, throttle, isOwner } from '../auth.js';
 import { computeCompatibility } from '../compatibility.js';
 import { ACTIVITY_KEYS, BUDGET_ORDER, VENUES } from '../config.js';
 import { currentCampusSlot, minutesUntil } from '../campusclock.js';
-import { all, get, nowIso, run, transaction } from '../db.js';
+import { all, get, nowIso, pairKey, run, transaction } from '../db.js';
 import { suggestDateIdeas } from '../dateideas.js';
 import { freeTimeFor, isValidCell, overlapCells } from '../freetime.js';
 import { publicProfile } from '../util.js';
@@ -19,10 +20,7 @@ function loadMatch(matchId, userId) {
     userId,
     userId,
   );
-  if (!match || blocked(match.user_a, match.user_b)) return null;
-  for (const id of [match.user_a, match.user_b]) {
-    if (!adult(get('SELECT * FROM profiles WHERE user_id=?', id))) return null;
-  }
+  if (!match || !activePair(match.user_a, match.user_b)) return null;
   return { match, otherId: match.user_a === userId ? match.user_b : match.user_a };
 }
 
@@ -189,21 +187,32 @@ function allowMessage(req, res, next) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'Please wait a minute before sending more messages.' });
   }
+  budget('message')(req, res, next);
+}
+
+function validRequest(req, res, next) {
+  const key = req.body?.clientId;
+  if (key != null && (typeof key !== 'string' || !/^[a-z0-9-]{16,64}$/i.test(key))) {
+    return res.status(400).json({ error: 'Invalid request identifier.' });
+  }
   next();
 }
 
-matchesRouter.post('/matches/:id/messages', requireAuth, allowMessage, (req, res) =>
+matchesRouter.post('/matches/:id/messages', requireAuth, validRequest, allowMessage, (req, res) =>
   withMatch(req, res, (match) => {
-    const body = String(req.body?.body ?? '').trim();
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
     if (!body) return res.status(400).json({ error: 'Message is empty.' });
     if (body.length > 2000) return res.status(400).json({ error: 'Message is too long.' });
 
+    const clientId = req.body.clientId ?? null;
+    const prior = clientId && get('SELECT * FROM messages WHERE sender_id=? AND client_id=?', req.user.id, clientId);
+    if (prior) {
+      if (prior.match_id !== match.id || prior.body !== body) return res.status(409).json({ error: 'That request has changed.' });
+      return res.json({ message: { id: prior.id, body, mine: true, createdAt: prior.created_at } });
+    }
     const { lastInsertRowid } = run(
-      'INSERT INTO messages (match_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)',
-      match.id,
-      req.user.id,
-      body,
-      nowIso(),
+      'INSERT INTO messages (match_id, sender_id, body, created_at, client_id) VALUES (?, ?, ?, ?, ?)',
+      match.id, req.user.id, body, nowIso(), clientId,
     );
 
     const row = get('SELECT * FROM messages WHERE id = ?', lastInsertRowid);
@@ -228,7 +237,7 @@ matchesRouter.get('/matches/:id/date-ideas', requireAuth, (req, res) =>
     const freeTime = freeTimeFor(req.user.id, otherId, 'detail');
     const { sharedInterests } = computeCompatibility(publicProfile(meRow), publicProfile(otherRow), freeTime);
 
-    const budget = req.query.budget && req.query.budget in BUDGET_ORDER ? req.query.budget : meRow.budget;
+    const budget = req.query.budget && Object.hasOwn(BUDGET_ORDER, req.query.budget) ? req.query.budget : meRow.budget;
     const venue = VENUES.some((v) => v.key === req.query.venue) ? req.query.venue : meRow.venue_preference;
 
     res.json({
@@ -244,22 +253,28 @@ matchesRouter.get('/matches/:id/date-ideas', requireAuth, (req, res) =>
   }),
 );
 
-matchesRouter.post('/matches/:id/plans', requireAuth, allowMessage, (req, res) =>
-  withMatch(req, res, (match) => {
+matchesRouter.post('/matches/:id/plans', requireAuth, validRequest, allowMessage, (req, res) =>
+  withMatch(req, res, (match, otherId) => {
     const { activity, title, description = '', day = null, slot = null, budget = 'low', venue = 'campus' } =
       req.body || {};
 
     if (!ACTIVITY_KEYS.includes(activity)) return res.status(400).json({ error: 'Choose an activity.' });
-    if (!String(title || '').trim()) return res.status(400).json({ error: 'Give the plan a title.' });
-    if (day !== null && !isValidCell(Number(day), String(slot))) {
+    if (typeof title !== 'string' || !title.trim()) return res.status(400).json({ error: 'Give the plan a title.' });
+    if (day !== null && (!isValidCell(day, slot) || !overlapCells(req.user.id, otherId)?.some(c => c.day === day && c.slot === slot))) {
       return res.status(400).json({ error: 'Pick a valid day and time.' });
     }
     if (!Object.hasOwn(BUDGET_ORDER, budget)) return res.status(400).json({ error: 'Choose a valid budget.' });
     if (!VENUES.some((v) => v.key === venue)) return res.status(400).json({ error: 'Choose a valid venue.' });
 
+    const clientId = req.body.clientId ?? null;
+    const prior = clientId && get('SELECT * FROM date_plans WHERE proposed_by=? AND client_id=?', req.user.id, clientId);
+    if (prior) {
+      if (prior.match_id !== match.id || prior.title !== title.trim().slice(0, 120)) return res.status(409).json({ error: 'That request has changed.' });
+      return res.json({ plan: serializePlan(prior, req.user.id) });
+    }
     const { lastInsertRowid } = run(
-      `INSERT INTO date_plans (match_id, proposed_by, activity, title, description, day, slot, budget, venue, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`,
+      `INSERT INTO date_plans (match_id, proposed_by, activity, title, description, day, slot, budget, venue, status, created_at, client_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`,
       match.id,
       req.user.id,
       activity,
@@ -269,7 +284,7 @@ matchesRouter.post('/matches/:id/plans', requireAuth, allowMessage, (req, res) =
       day === null ? null : String(slot),
       budget,
       venue,
-      nowIso(),
+      nowIso(), clientId,
     );
 
     // Drop a line into the conversation so the invite is visible in chat too.
@@ -316,47 +331,42 @@ matchesRouter.post('/plans/:planId/respond', requireAuth, allowMessage, (req, re
 // Safety
 // ---------------------------------------------------------------------------
 
-matchesRouter.post('/blocks', requireAuth, (req, res) => {
-  const blockedId = Number(req.body?.userId);
-  if (!Number.isInteger(blockedId) || blockedId === req.user.id || !get('SELECT 1 FROM profiles WHERE user_id=?', blockedId)) {
-    return res.status(400).json({ error: 'Invalid profile.' });
-  }
+function closeContact(userId, otherId) {
+  run('INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+    userId, otherId, nowIso());
+  run('UPDATE matches SET closed_at=?, closed_by=? WHERE user_a=? AND user_b=? AND closed_at IS NULL',
+    nowIso(), userId, ...pairKey(userId, otherId));
+}
 
-  transaction(() => {
-    run(
-    'INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
-    req.user.id,
-    blockedId,
-    nowIso(),
-  );
-
-  const [a, b] = req.user.id < blockedId ? [req.user.id, blockedId] : [blockedId, req.user.id];
-  run('UPDATE matches SET closed_at = ?, closed_by = ? WHERE user_a = ? AND user_b = ?', nowIso(), req.user.id, a, b);
-  });
-
+matchesRouter.post('/blocks', requireAuth, throttle(30), (req, res) => {
+  const other = req.body?.userId;
+  if (!canActOn(req.user.id, other)) return res.status(404).json({ error: 'Profile unavailable.' });
+  transaction(() => closeContact(req.user.id, other));
   res.json({ ok: true });
 });
 
 matchesRouter.post('/reports', requireAuth, throttle(6), (req, res) => {
-  const reportedId = Number(req.body?.userId);
-  const reason = String(req.body?.reason || '').trim();
-  if (!Number.isInteger(reportedId) || !reason || reportedId === req.user.id || !get('SELECT 1 FROM profiles WHERE user_id=?', reportedId)) return res.status(400).json({ error: 'Tell us what happened.' });
-
-  run(
-    'INSERT INTO reports (reporter_id, reported_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?)',
-    req.user.id,
-    reportedId,
-    reason.slice(0, 80),
-    String(req.body?.details || '').slice(0, 1000),
-    nowIso(),
-  );
-
+  const { userId, reason, details = '', block = false } = req.body || {};
+  if (!canActOn(req.user.id, userId)) return res.status(404).json({ error: 'Profile unavailable.' });
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > 80 ||
+      typeof details !== 'string' || details.length > 1000 || typeof block !== 'boolean') {
+    return res.status(400).json({ error: 'Choose a reason and keep details under 1,000 characters.' });
+  }
+  transaction(() => {
+    if (!get("SELECT 1 FROM reports WHERE reporter_id=? AND reported_id=? AND status='open' AND reason=? AND details=?",
+      req.user.id, userId, reason.trim(), details)) {
+      run('INSERT INTO reports (reporter_id, reported_id, reason, details, created_at) VALUES (?,?,?,?,?)',
+        req.user.id, userId, reason.trim(), details, nowIso());
+    }
+    if (block) closeContact(req.user.id, userId);
+  });
   res.json({ ok: true });
 });
+
 // Provisioned by a trusted operator after review. No domain-based, first-user
 // or request-body path grants moderator access.
 function requireModerator(req, res, next) {
-  if (!get('SELECT 1 FROM moderators WHERE user_id=?', req.user.id)) {
+  if (!isOwner(req.user.id)) {
     return res.status(403).json({ error: 'Moderator access required.' });
   }
   next();

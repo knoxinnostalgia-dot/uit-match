@@ -1,39 +1,36 @@
-const TOKEN_KEY = 'uitmatch.token';
-
-export const getToken = () => localStorage.getItem(TOKEN_KEY);
-export const setToken = (token: string | null) => {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
-};
+// Authentication lives entirely in same-origin HttpOnly cookies.
+// This non-secret ID only guards against stale requests after an account switch.
+let viewer: number | null = null;
+export const setViewer = (id: number | null) => { viewer = id; };
 
 export class ApiError extends Error {
-  status: number;
-  code?: string;
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, public status: number, public code?: string, public retryAfter = 0) {
     super(message);
-    this.status = status;
-    this.code = code;
   }
 }
 
-type Options = { method?: string; body?: unknown; formData?: FormData };
+type Options = { method?: string; body?: unknown; formData?: FormData; signal?: AbortSignal };
 
-export async function api<T>(path: string, { method = 'GET', body, formData }: Options = {}): Promise<T> {
-  const token = getToken();
+export async function api<T>(path: string, { method = 'GET', body, formData, signal }: Options = {}): Promise<T> {
+  const requestedBy = viewer;
   const res = await fetch(path, {
-    method,
+    method, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: {
+      'X-UIT-Request': '1',
       ...(body ? { 'content-type': 'application/json' } : {}),
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(requestedBy ? { 'X-UIT-Viewer': String(requestedBy) } : {}),
     },
     body: formData ?? (body ? JSON.stringify(body) : undefined),
   });
-
   if (res.status === 204) return undefined as T;
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(data.error || 'Something went wrong.', res.status, data.code);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    if (requestedBy && viewer === requestedBy && res.status === 401 && data?.code === 'SESSION_ENDED') {
+      window.dispatchEvent(new Event('uit:expired'));
+    }
+    throw new ApiError(data?.error || 'Could not complete that request. Try again.', res.status, data?.code,
+      Number(res.headers.get('Retry-After') || 0));
   }
+  if (requestedBy && viewer !== requestedBy) throw new ApiError('This session changed.', 401);
   return data as T;
 }

@@ -12,13 +12,14 @@ const TAP_SLOP = 12;
 interface Props {
   card: DeckCard;
   isTop: boolean;
+  locked: boolean;
   depth: number;
   forcedExit: SwipeDir | null;
   onExited: (dir: SwipeDir) => void;
   onPhotoIndex?: (index: number) => void;
 }
 
-export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, onPhotoIndex }: Props) {
+export default function SwipeCard({ card, isTop, locked, depth, forcedExit, onExited, onPhotoIndex }: Props) {
   const [drag, setDrag] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [exit, setExit] = useState<SwipeDir | null>(null);
@@ -37,7 +38,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
   }, [exit, onExited]);
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!isTop || exit) return;
+    if (!isTop || locked || exit || !event.isPrimary || event.button !== 0) return;
     (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
     start.current = { x: event.clientX, y: event.clientY };
     setDragging(true);
@@ -58,14 +59,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
       const rect = cardRef.current?.getBoundingClientRect();
       if (rect) {
         const x = event.clientX - rect.left;
-        setPhotoIndex((current) => {
-          const next =
-            x < rect.width / 2
-              ? (current - 1 + photos.length) % photos.length
-              : (current + 1) % photos.length;
-          onPhotoIndex?.(next);
-          return next;
-        });
+        changePhoto(x < rect.width / 2 ? -1 : 1);
       }
       setDrag({ x: 0, y: 0 });
       return;
@@ -75,6 +69,12 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
     else if (drag.x > COMMIT_DISTANCE) setExit('right');
     else if (drag.x < -COMMIT_DISTANCE) setExit('left');
     else setDrag({ x: 0, y: 0 });
+  }
+
+  function changePhoto(by: number) {
+    const next = (photoIndex + by + card.photos.length) % card.photos.length;
+    setPhotoIndex(next);
+    onPhotoIndex?.(next);
   }
 
   const lift = dragging ? 22 : 0;
@@ -97,6 +97,8 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
   return (
     <div
       ref={cardRef}
+      role="group"
+      aria-label={card.displayName + ', ' + card.age}
       className={`card${isTop ? ' is-top' : ''}`}
       style={{
         transform,
@@ -119,7 +121,13 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
             : 'linear-gradient(160deg, #493663, var(--surface))',
         }}
       />
+      {!photo && <div className="photo-initial" aria-hidden>{Array.from(card.displayName)[0]}</div>}
       <div className="card-shade" />
+      {photos.length > 1 && isTop && <div className="photo-controls" onPointerDown={e => e.stopPropagation()}>
+        <button type="button" aria-label="Previous photo" onClick={() => changePhoto(-1)}>‹</button>
+        <span aria-live="polite">{photoIndex + 1} / {photos.length}</span>
+        <button type="button" aria-label="Next photo" onClick={() => changePhoto(1)}>›</button>
+      </div>}
 
       {photos.length > 1 && (
         <div className="photo-pips" aria-hidden="true">
@@ -141,7 +149,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
               {firstName(card.displayName)}, {card.age}
             </div>
             <div className="card-major">
-              {card.major ?? 'University of Information Technology'}
+              {card.major ?? 'UIT'}
               {card.studyYear ? ` · ${academicLabel(card.studyYear, card.studySemester)}` : ''}
             </div>
           </div>
@@ -162,7 +170,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
           </div>
         ) : (
           <div className="freetime-line empty">
-            <span>{card.freeTime.available ? 'No free time in common this week' : 'Free Time Match is off'}</span>
+            <span>{card.freeTime.available ? 'No free time in common this week' : 'Shared times are private'}</span>
           </div>
         )}
       </div>

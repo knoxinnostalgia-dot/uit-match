@@ -1671,6 +1671,21 @@ html.entrance-lock, html.entrance-lock body { overflow: hidden; height: 100%; }
     radial-gradient(ellipse at 50% 50%, transparent 32%, #0c102739 80%, #0e0d23a8),
     linear-gradient(transparent 59%, #1f15264a 68%, #100f25be 86%, #111125ed);
 }
+.heart-halo {
+  position: absolute;
+  left: 50%;
+  top: var(--horizon);
+  width: min(36vw, 48dvh);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 1px solid #ff7057a3;
+  background: radial-gradient(closest-side, #ff6f4544, #f5483833 72%, #fe593420 95%, #ff835949);
+  box-shadow: 0 0 6px #ff654e99, 0 0 31px #fc392755, inset 0 0 34px #f8463544;
+}
+@media (max-aspect-ratio: 49/50) {
+  .heart-halo { top: 49.4%; width: min(72vw, 36dvh); }
+}
 .entrance-still {
   position: absolute;
   inset: 0;
