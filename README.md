@@ -1,28 +1,12 @@
 # UIT Match
 
-A campus-only dating **website** for the **University of Information Technology**. Real students only — no fake profiles. Match around the actual UIT lecture timetable (six periods plus lunch).
-
-Live site: [https://uit-match.vercel.app](https://uit-match.vercel.app)
-
-
-</p>
-
-The signed-out site opens with a rose and lavender sky, a beating anatomical heart and two hands reaching toward a point of light. Scroll, swipe up, use the arrow keys or select the on-screen controls to advance to university-email sign-in. Escape and **Skip intro** go directly to sign-in.
-
-The 3D scenes use Meshopt-compressed GLBs in `web/public/entrance`, derived from the original STL and FBX assets. The heart contains separate myocardium, coronary and vein meshes. The hands have independent fingertip pivots. Matching WebP stills are shown while assets load and for reduced motion or unavailable WebGL. To inspect the two scenes locally, open `/?p=0` and `/?p=1`.
+A local campus dating web app for the University of Information Technology. Read [the current development checkpoint](CHECKPOINT.md) for setup, privacy boundaries, verification status, visual assets and launch blockers. The feature notes below describe the original application.
 
 ## Quick start
 
-```bash
-npm install
-npm run reset     # empty database, no fake students
-npm run dev       # API on :4000, web on :5173
-```
+Use Node 24. From the workspace root run `npm ci` and `npm run dev`, then open <http://127.0.0.1:5173/>. The API runs on port 4000. Do not reset or seed an existing database.
 
-Open <http://127.0.0.1:5173> and create an account with your UIT email.
-
-Other commands: `npm run seed` (reseed in place), `npm run build`, `npm start` (serves the built
-frontend from the API server on :4000).
+Run `node --test server/test/flows.test.js` for the in-memory lifecycle test and `npm run build` for the production bundle.
 
 ## The base app
 
@@ -88,14 +72,13 @@ The timetable is the most sensitive thing in the app, so access to it is tiered:
 
 ## Architecture
 
-Two workspaces. The server has two runtime dependencies; the database is Node's built-in
-`node:sqlite` and password hashing is `node:crypto` scrypt, so there is nothing to compile.
+The two workspaces use Node SQLite, scrypt password hashing and Sharp image processing.
 
 ```
 server/src
   config.js          domains, majors, interests, days, slots, activities, budgets
   db.js              schema + additive migrations
-  auth.js            scrypt hashing, campus email check, signed sessions
+  auth.js            scrypt hashing, campus email check, revocable sessions
   freetime.js        timetable storage, overlap intersection, privacy tiers
   compatibility.js   scoring + the chips shown on a card
   dateideas.js       activity catalogue + ranking
@@ -132,7 +115,4 @@ restructured.
 
 ## Known limitations
 
-This is an MVP. Chat is short-polled rather than websocket-driven; email addresses are trusted after
-the domain check rather than verified with a confirmation link; and photos are stored on disk.
-The live Vercel deployment needs Blob storage connected with `BLOB_READ_WRITE_TOKEN` so accounts
-survive across requests.
+Chat uses short polling. Campus email ownership remains unverified. See [the checkpoint notes](CHECKPOINT.md#before-launch) before using real accounts.

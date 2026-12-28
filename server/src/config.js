@@ -26,20 +26,21 @@ export const SESSION_TTL_DAYS = 30;
 export const MAX_PHOTOS = 6;
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
-/** UIT undergraduate structure: five academic years, two semesters each. */
-export const STUDY_YEARS = [1, 2, 3, 4, 5];
+// Campus deployment options. See https://www.uit.edu.mm/degree-programs
+export const STUDY_YEARS = [1, 2, 3, 4];
 export const STUDY_SEMESTERS = [1, 2];
-
 export const MAJORS = [
   'Software Engineering',
-  'Computer Science',
-  'Computer Networks',
-  'Cyber Security',
   'Business Information Systems',
   'Knowledge Engineering',
   'High Performance Computing',
   'Embedded Systems',
+  'Communication and Networking',
+  'Cyber Security',
+  'Not yet declared / Other',
 ];
+export const INTENTIONS = ['Long-term relationship', 'Casual dating', 'Friendship', 'Figuring it out'];
+export const PROMPTS = ['My ideal lecture break', 'Teach me something about', 'My small joy', 'A perfect Sunday', 'We’ll get along if'];
 
 export const INTEREST_TAGS = [
   'Coding', 'Anime', 'Football', 'K-pop', 'Gaming', 'Coffee', 'Photography',

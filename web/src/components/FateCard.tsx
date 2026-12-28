@@ -5,12 +5,13 @@ import type { DeckCard } from '../types';
 interface Props {
   person: DeckCard;
   weekday?: string | null;
+  onSafety: () => void;
   onLike: () => void;
   onPass: () => void;
   onSpark: () => void;
 }
 
-export default function FateCard({ person, weekday, onLike, onPass, onSpark }: Props) {
+export default function FateCard({ person, weekday, onSafety, onLike, onPass, onSpark }: Props) {
   const cardRef = useRef<HTMLElement>(null);
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const given = firstName(person.displayName);
@@ -27,7 +28,9 @@ export default function FateCard({ person, weekday, onLike, onPass, onSpark }: P
   return (
     <section className="fate-stage">
       <div>
-        <p className="eyebrow">Today’s fate</p>
+        <p className="eyebrow">Today’s pick</p>
+        {person.intention && <p>{person.intention}</p>}
+        <button className="link-btn" type="button" onClick={onSafety}>Block or report</button>
         <h2 className="page-title">Campus picked {given}</h2>
         <p className="page-sub">
           One person a day, locked until midnight Yangon time

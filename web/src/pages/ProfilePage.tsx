@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import DeleteAccount from '../components/DeleteAccount';
+import FilterFields from '../components/FilterFields';
+import { PersonalFields, Visibility, usePersonalFields } from '../components/PersonalFields';
 import AcademicFields from '../components/AcademicFields';
 import ProfilePreview from '../components/ProfilePreview';
 import StageLoader from '../components/StageLoader';
@@ -11,9 +14,12 @@ export default function ProfilePage() {
   const { profile, meta, refreshProfile, setProfile, email } = useAuth();
   const fileInput = useRef<HTMLInputElement>(null);
 
+  const personal = usePersonalFields(profile);
+  const [filters, setFilters] = useState(profile?.filters ?? {});
+  const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
   const [bio, setBio] = useState(profile?.bio ?? '');
-  const [major, setMajor] = useState(profile?.major ?? '');
-  const [studyYear, setStudyYear] = useState(Math.min(profile?.studyYear ?? 1, 5));
+  const [major, setMajor] = useState(meta?.majors.includes(profile?.major ?? '') ? profile?.major ?? '' : '');
+  const [studyYear, setStudyYear] = useState(Math.min(profile?.studyYear ?? 1, 4));
   const [studySemester, setStudySemester] = useState(profile?.studySemester ?? 1);
   const [interestedIn, setInterestedIn] = useState<Preference>(profile?.interestedIn ?? 'everyone');
   const [minAge, setMinAge] = useState(profile?.minAge ?? 18);
@@ -22,17 +28,7 @@ export default function ProfilePage() {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!profile) return;
-    setBio(profile.bio);
-    setMajor(profile.major ?? '');
-    setStudyYear(Math.min(profile.studyYear ?? 1, 5));
-    setStudySemester(profile.studySemester ?? 1);
-    setInterestedIn(profile.interestedIn);
-    setMinAge(profile.minAge);
-    setMaxAge(profile.maxAge);
-    setInterests(profile.interests);
-  }, [profile]);
+
 
   if (!profile || !meta) return <StageLoader label="Opening profile…" />;
 
@@ -43,12 +39,13 @@ export default function ProfilePage() {
   }
 
   async function save() {
+    if (busy) return;
     setBusy(true);
     setStatus('');
     try {
       const data = await api<{ profile: OwnProfile }>('/api/profile/me', {
         method: 'PUT',
-        body: { bio, major: major || null, studyYear, studySemester, interestedIn, minAge, maxAge, interests },
+        body: { ...personal.payload, filters, displayName, bio, major: major || null, studyYear, studySemester, interestedIn, minAge, maxAge, interests },
       });
       setProfile(data.profile);
       setStatus('Saved');
@@ -74,8 +71,13 @@ export default function ProfilePage() {
   }
 
   async function removePhoto(url: string) {
-    await api('/api/profile/photos', { method: 'DELETE', body: { url } });
-    await refreshProfile();
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api('/api/profile/photos', { method: 'DELETE', body: { url } });
+      await refreshProfile();
+    } catch (err) { setStatus(err instanceof Error ? err.message : 'Could not remove photo.'); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -84,7 +86,7 @@ export default function ProfilePage() {
         <div>
           <p className="eyebrow">Your profile</p>
           <h1 className="page-title">{profile.displayName}, {profile.age}</h1>
-          <p className="page-sub">{email}</p>
+          <p className="page-sub">{email} · Email ownership unverified</p>
         </div>
       </header>
 
@@ -108,7 +110,7 @@ export default function ProfilePage() {
         <input
           ref={fileInput}
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];
@@ -117,9 +119,11 @@ export default function ProfilePage() {
           }}
         />
 
+        <label className="label" htmlFor="displayName">Display name</label>
+        <input className="input" id="displayName" value={displayName} onChange={e => setDisplayName(e.target.value)} maxLength={40} />
         <p className="section-title">About</p>
         <div className="field">
-          <textarea className="textarea" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={500} />
+          <textarea aria-label="About you" className="textarea" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={500} />
         </div>
 
         <div className="field">
@@ -136,12 +140,13 @@ export default function ProfilePage() {
           onYear={setStudyYear}
           onSemester={setStudySemester}
         />
+            <PersonalFields fields={personal} meta={meta} />
 
         <div className="field">
           <span className="label">Interests ({interests.length}/10)</span>
           <div className="chips">
             {meta.interests.map((tag) => (
-              <button key={tag} type="button" className={`chip${interests.includes(tag) ? ' selected' : ''}`} onClick={() => toggleInterest(tag)}>
+              <button key={tag} type="button" aria-pressed={interests.includes(tag)} className={`chip${interests.includes(tag) ? ' selected' : ''}`} onClick={() => toggleInterest(tag)}>
                 {meta.interestEmoji[tag] ?? '✨'} {tag}
               </button>
             ))}
@@ -169,6 +174,8 @@ export default function ProfilePage() {
           </div>
         </div>
 
+        <FilterFields meta={meta} value={filters} onChange={setFilters} />
+        <Visibility fields={personal} existing={profile.consented} />
         <Link to="/free-time" className="match-row" style={{ marginTop: 6 }}>
           <span style={{ fontSize: 13, width: 40, textAlign: 'center', fontWeight: 800 }}>FT</span>
           <div className="match-info">
@@ -183,19 +190,21 @@ export default function ProfilePage() {
         <button className={`btn${busy ? ' is-busy' : ''}`} type="button" onClick={save} disabled={busy} style={{ marginTop: 16 }}>
           {busy ? 'Saving…' : 'Save changes'}
         </button>
-        <div className={`save-state${status === 'Saved' ? ' ok' : ''}`}>
+        <div role="status" className={`save-state${status === 'Saved' ? ' ok' : ''}`}>
           {status && `${status === 'Saved' ? '✓ ' : ''}${status}`}
         </div>
+        <DeleteAccount />
         </section>
         <aside className="live-preview">
           <p className="eyebrow">How others see you</p>
           <ProfilePreview
-            name={profile.displayName}
+            name={displayName}
             age={profile.age}
             photo={profile.photos[0]}
-            major={major}
-            year={studyYear}
-            semester={studySemester}
+            major={personal.campusVisible ? major : undefined}
+              year={personal.campusVisible ? studyYear : undefined}
+              semester={personal.campusVisible ? studySemester : undefined}
+              intention={personal.intention}
             bio={bio}
             interests={interests}
           />

@@ -72,7 +72,7 @@ export default function MatchModal({ matchId, them, myPhoto, freeTime, sparks = 
           <button className="btn" type="button" onClick={() => navigate(`/matches/${matchId}?tab=profile`)}>
             See full profile
           </button>
-          <button className="btn btn-ghost" type="button" onClick={() => navigate(`/matches/${matchId}?plan=1`)}>
+          <button className="btn btn-ghost" type="button" onClick={() => navigate(`/matches/${matchId}${hasOverlap ? '?plan=1' : ''}`)}>
             {hasOverlap ? 'Plan a date' : 'Send a message'}
           </button>
           <button className="btn btn-ghost" type="button" onClick={onClose}>

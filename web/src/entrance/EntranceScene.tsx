@@ -1,11 +1,12 @@
 import { Canvas, useFrame, useLoader } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
-import { Group, Mesh, TextureLoader, type PointLight } from 'three';
+import { Group, Mesh, TextureLoader, SRGBColorSpace, type DirectionalLight, type PointLight, PCFShadowMap } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { createHeartMaterial, createVesselMaterial } from './heartMaterial';
-import { createSkinMaterial } from './skinMaterial';
-import { revealHands, smoothstep } from './slides';
+import { animateTissue, createHeartMaterial, createVesselMaterial } from './heartMaterial';
+import { buildReliefs } from './handPose';
+import { Aura, Motes } from './Atmosphere';
+import { beatAt, CONTACT, HOLD, reach, revealHands, smoothstep, turn } from './slides';
 
 interface SceneProps {
   progress: MutableRefObject<number>;
@@ -18,20 +19,10 @@ function setupLoader(loader: GLTFLoader) {
 
 // Fetch the textures alongside the meshes instead of waiting for the geometry
 // Suspense boundary to resolve before starting each request.
-const skinMaps = ['/entrance/hand3d/skin-albedo.png', '/entrance/hand3d/normal_map.png'];
+const plate = '/entrance/reaching.webp';
 const tissueMap = '/entrance/heart-tissue.png';
 useLoader.preload(TextureLoader, tissueMap);
-useLoader.preload(TextureLoader, skinMaps);
-
-function handScale(width: number, height: number) {
-  return width * (width <= height * 0.98 ? 0.325 : 0.208);
-}
-
-function beatAt(seconds: number) {
-  const phase = (seconds * 1.03) % 1;
-  const wave = (center: number, width: number) => Math.exp(-(((phase - center) / width) ** 2));
-  return wave(0.21, 0.064) + 0.47 * wave(0.43, 0.083);
-}
+useLoader.preload(TextureLoader, plate);
 
 function Heart({ progress, onReady }: SceneProps) {
   const { scene } = useLoader(GLTFLoader, '/entrance/heart.glb', setupLoader);
@@ -43,12 +34,15 @@ function Heart({ progress, onReady }: SceneProps) {
     const muscle = createHeartMaterial(tissue);
     const arteries = createVesselMaterial(true);
     const veins = createVesselMaterial(false);
+    const pulse = { value: 0 };
     heart.traverse((node) => {
-      if (node instanceof Mesh) {
-        node.material = node.name === 'Coronaries' ? arteries : node.name === 'Veins' ? veins : muscle;
-      }
+      if (!(node instanceof Mesh)) return;
+      const material = node.name === 'Coronaries' ? arteries : node.name === 'Veins' ? veins : muscle;
+      animateTissue(node, material, pulse);
+      node.material = material;
+      node.castShadow = node.receiveShadow = true;
     });
-    return { heart, muscle, arteries, veins };
+    return { heart, muscle, arteries, veins, pulse };
   }, [scene, tissue]);
   useEffect(() => () => {
     model.muscle.dispose();
@@ -56,70 +50,88 @@ function Heart({ progress, onReady }: SceneProps) {
     model.veins.dispose();
   }, [model]);
 
-  useFrame(({ clock, size }) => {
+  useFrame(({ size }) => {
     const group = root.current!;
     const p = progress.current;
-    const t = clock.elapsedTime;
-    const appear = 1 - smoothstep(0.48, 0.79, p);
-    group.visible = appear > 0.005;
+    const t = performance.now() / 1000;
+    const appear = 1 - smoothstep(0.43, 0.815, p);
+    group.visible = appear > 0.002;
     if (!group.visible) return;
     if (!ready.current) {
       ready.current = true;
       onReady(0);
     }
     const mobile = size.width <= size.height * 0.98;
-    const scale = Math.min(size.width * (mobile ? 0.34 : 0.2), size.height * (mobile ? 0.197 : 0.255));
+    const scale = Math.min(size.width * (mobile ? 0.38 : 0.228), size.height * (mobile ? 0.202 : 0.276));
     const beat = beatAt(t);
+    const rotation = turn(p);
+    const orbit = Math.sin(rotation * Math.PI);
     const radius = scale * appear;
-    group.position.y = size.height * (mobile ? 0.007 : 0.048) + scale * (0.02 * Math.sin(t * 0.94) + 0.18 * (1 - appear));
-    group.rotation.set(0.16 + Math.sin(t * 0.63) * 0.047, 0.09 + Math.sin(t * 0.51) * 0.145 - p * 7.8, -0.055 + Math.sin(t * 0.71) * 0.035 + beat * 0.012);
-    group.scale.set(radius * (1 + 0.034 * beat), radius * (1 - 0.012 * beat), radius * (1 + 0.044 * beat));
-    model.arteries.emissiveIntensity = 0.26 + beat * 0.52;
+    group.position.set(-0.09 * scale * orbit,
+      size.height * (mobile ? 0.006 : 0.048) * appear + scale * (0.018 * Math.sin(t * 0.94) + orbit * 0.08),
+      scale * (0.14 + orbit * 0.95));
+    group.rotation.set(0.14 + Math.sin(t * 0.63) * 0.05 + orbit * 0.37,
+      0.075 - rotation * 6.28 + 0.14 * Math.sin(t * 0.52),
+      -0.1 + orbit * 0.38 + 0.03 * Math.sin(t * 0.71));
+    group.scale.setScalar(radius * (1 + 0.047 * beat));
+    model.pulse.value = beat;
+    model.arteries.emissiveIntensity = 0.15 + beat * 0.81;
+    model.muscle.emissive.setRGB(0.078 * beat, 0.006 * beat, 0.002 * beat);
   });
+  return <group ref={root}><primitive object={model.heart} /><Aura heart progress={progress} /></group>;
+}
 
-  return <group ref={root}><primitive object={model.heart} /></group>;
+function handScale(width: number, height: number) {
+  const portrait = width <= height * 0.98;
+  return Math.max(width * 0.18, Math.min(width * (portrait ? 0.368 : 0.211), height * 0.322));
 }
 
 function Hands({ progress, onReady }: SceneProps) {
-  const { scene } = useLoader(GLTFLoader, '/entrance/hands.glb', setupLoader);
-  const [skin, normal] = useLoader(TextureLoader, skinMaps);
+  const texture = useLoader(TextureLoader, plate);
   const root = useRef<Group>(null);
   const ready = useRef(false);
-  // Pivot each posed mesh about its fingertip, preserving glTF's quantization transform.
-  const hands = useMemo(() => ['Reach', 'Offer'].map((name, index) => {
-    const mesh = scene.getObjectByName(name)!.clone() as Mesh;
-    mesh.material = createSkinMaterial(skin, normal, index === 1);
-    const pivot = new Group();
-    pivot.add(mesh);
-    return { pivot, material: mesh.material };
-  }), [scene, skin, normal]);
-  useEffect(() => () => hands.forEach(({ material }) => material.dispose()), [hands]);
-
+  const reliefs = useMemo(() => {
+    texture.colorSpace = SRGBColorSpace;
+    texture.anisotropy = 4;
+    return buildReliefs(texture);
+  }, [texture]);
+  useEffect(() => () => reliefs.forEach(geo => geo.dispose()), [reliefs]);
   useFrame(({ clock, size }) => {
     const group = root.current!;
     const t = clock.elapsedTime;
     const p = progress.current;
     const enter = revealHands(p);
-    const away = 1 - enter + smoothstep(1.41, 2, p);
-    group.visible = enter > 0.002;
+    const close = reach(p);
+    group.visible = enter > 0.001;
     if (!group.visible) return;
     if (!ready.current) {
       ready.current = true;
       onReady(1);
     }
     const mobile = size.width <= size.height * 0.98;
-    const scale = handScale(size.width, size.height);
+    const scale = size.width / 1380 * (mobile ? 1.58 : 1);
     group.scale.setScalar(scale);
-    group.position.y = size.height * 0.016;
-    group.rotation.z = (mobile ? -0.25 : 0.064) - 0.16 * smoothstep(1, 1.88, p);
-    hands.forEach(({ pivot }, i) => {
-      const side = i === 0 ? -1 : 1;
-      const breath = Math.sin(t * 0.92 + i * 0.49);
-      pivot.position.set(side * (away * 2.95 + breath * 0.019), -side * (0.018 * breath + away * 0.2), 0);
-      pivot.rotation.set(0.04 * Math.sin(t * 0.7 + i) + away * 0.26, side * 0.055 * breath, 0.035 * Math.sin(t * 0.8 + i) - away * 0.12);
+    group.rotation.z = (mobile ? 0.27 : 0.023) + 0.045 * close - 0.16 * (1 - enter);
+    group.children.forEach((mesh, i) => {
+      const side = i ? 1 : -1;
+      const breath = Math.sin(t * 0.77 + i * 0.5);
+      const gap = (mobile ? 41 : 35) * (1 - close);
+      const away = (1 - enter) * size.width * 0.58 / scale;
+      mesh.position.set(side * (away + gap * (1 + 0.037 * breath)),
+        side * (gap * (0.19 + 0.065 * breath) + away * 0.12), -away * 0.4);
+      mesh.rotation.set(0.017 * breath + 0.09 * (1 - enter),
+        side * (0.033 + 0.085 * (1 - close) + 0.24 * (1 - enter)),
+        (i ? 0.034 : 0.06) + 0.012 * breath - 0.061 * close, 'ZXY');
     });
   });
-  return <group ref={root}>{hands.map(({ pivot }) => <primitive key={pivot.uuid} object={pivot} />)}</group>;
+  return (
+    <group ref={root}>
+      {reliefs.map(geo => <mesh key={geo.uuid} geometry={geo}>
+        <meshStandardMaterial map={texture} transparent alphaTest={0.02} roughness={0.92}
+          color="#fff8f4" emissiveMap={texture} emissive="#938697" emissiveIntensity={0.68} />
+      </mesh>)}
+    </group>
+  );
 }
 
 // Keep edge antialiasing, but spend fewer pixels on devices that struggle
@@ -138,22 +150,50 @@ function ResolutionBudget() {
   return null;
 }
 
-function Lights({ progress }: Pick<SceneProps, 'progress'>) {
+function Studio({ progress }: Pick<SceneProps, 'progress'>) {
+  const key = useRef<DirectionalLight>(null);
   const glow = useRef<PointLight>(null);
-  useFrame(({ size, clock }) => {
-    const intensity = revealHands(progress.current);
+  const start = useRef(-1);
+  useFrame(({ size, camera, clock }) => {
+    const p = progress.current;
+    const t = clock.elapsedTime;
+    const enter = revealHands(p);
+    if (p < CONTACT) start.current = -1;
+    else if (start.current < 0) start.current = t;
+    const flash = start.current < 0 ? 0 : Math.exp(-(t - start.current) * 4.1);
     const scale = handScale(size.width, size.height);
-    glow.current!.position.set(0, size.height * 0.016, scale * 0.115);
-    glow.current!.intensity = scale * scale * intensity * (0.155 + 0.021 * Math.sin(clock.elapsedTime * 1.4));
+    const dolly = Math.sin(turn(p) * Math.PI);
+    const beat = beatAt(performance.now() / 1000);
+    const zoom = 1 + 0.094 * dolly + 0.09 * reach(p) + 0.24 * smoothstep(HOLD, 2, p);
+    if (camera.zoom !== zoom) {
+      camera.zoom = zoom;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.set(136 * dolly, 54 * dolly - 46 * enter, 2000);
+    camera.lookAt(0, 0, 0);
+    const sun = key.current!;
+    sun.position.set(-2.1 + 2.7 * dolly, 3.7, 1.75).multiplyScalar(scale);
+    const shadow = sun.shadow.camera;
+    if (shadow.right !== 1.56 * scale) {
+      shadow.right = shadow.top = 1.56 * scale;
+      shadow.left = shadow.bottom = -shadow.right;
+      shadow.far = 8 * scale;
+      sun.shadow.normalBias = 0.005 * scale;
+      shadow.updateProjectionMatrix();
+    }
+    glow.current!.position.set(0, 0, scale * (1.22 - 1.075 * enter));
+    glow.current!.intensity = scale * scale * (
+      (1 - enter) * (0.15 + 0.55 * beat + 0.48 * dolly) +
+      enter * (0.019 + 0.023 * reach(p) + 0.056 * flash));
   });
   return (
     <>
-      <hemisphereLight args={['#ffeaf4', '#b391ef', 1.12]} />
-      <directionalLight position={[-3, 5, 4]} color="#ffe3ce" intensity={2.17} />
-      <directionalLight position={[4, 1, 2]} color="#e0bcff" intensity={0.98} />
-      <directionalLight position={[-4, 2, -2]} color="#b4c8ff" intensity={4.0} />
-      <directionalLight position={[2, 3, -3]} color="#ffa4c1" intensity={4.5} />
-      <pointLight ref={glow} color="#ffc5ac" intensity={0} />
+      <hemisphereLight args={['#e9f3ff', '#c194a4', 1.2]} />
+      <directionalLight ref={key} castShadow shadow-mapSize={[1024, 1024]} shadow-bias={-0.00018} shadow-radius={3} color="#ffe5cc" intensity={2.13} />
+      <directionalLight position={[4, 1, 3]} color="#c1d8ff" intensity={0.8} />
+      <directionalLight position={[-4, 2, -3]} color="#ffd58e" intensity={3.3} />
+      <directionalLight position={[2, 3, -4]} color="#ffcc89" intensity={4.6} />
+      <pointLight ref={glow} color="#ffb365" intensity={0} />
     </>
   );
 }
@@ -161,13 +201,16 @@ function Lights({ progress }: Pick<SceneProps, 'progress'>) {
 export default function EntranceScene(props: SceneProps) {
   return (
     <Canvas
+      shadows={{ type: PCFShadowMap }}
       orthographic
       camera={{ position: [0, 0, 2000], near: 1, far: 4000, zoom: 1 }}
       gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
       dpr={[1, 1.6]}
     >
       <ResolutionBudget />
-      <Lights progress={props.progress} />
+      <Studio progress={props.progress} />
+      <Motes progress={props.progress} />
+      <Aura progress={props.progress} />
       <Suspense fallback={null}><Heart {...props} /></Suspense>
       <Suspense fallback={null}><Hands {...props} /></Suspense>
     </Canvas>

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { ALLOWED_EMAIL_DOMAINS, SESSION_TTL_DAYS } from './config.js';
-import { db, get, nowIso, pullAccounts, run } from './db.js';
+import { get, nowIso, run } from './db.js';
 
 const scrypt = promisify(crypto.scrypt);
 const KEY_LEN = 64;
@@ -24,7 +24,7 @@ export function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-/** The whole point of the app: only UIT mailboxes are allowed to register. */
+/** Domain eligibility only. This does not verify control of a mailbox. */
 export function checkCampusEmail(email) {
   const normalized = normalizeEmail(email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
@@ -40,112 +40,59 @@ export function checkCampusEmail(email) {
   return { ok: true, email: normalized };
 }
 
-function sessionSecret() {
-  // Must be identical on every Vercel instance. Do not use rotating OIDC tokens.
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  if (process.env.VERCEL_PROJECT_ID) return `uit-match:${process.env.VERCEL_PROJECT_ID}`;
-  return 'uit-match-local-dev';
+const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+const cookieOptions = {
+  httpOnly: true, sameSite: 'strict', path: '/uploads', secure: Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production'),
+};
+
+// Revocable sessions. Browser image requests receive an independent, read-only
+// credential scoped to /uploads. It is never accepted by the JSON API.
+export function createSession(userId, res) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const media = crypto.randomBytes(32).toString('base64url');
+  const maxAge = SESSION_TTL_DAYS * 86400_000;
+  run('DELETE FROM sessions WHERE expires_at <= ?', nowIso());
+  run('INSERT INTO sessions (token, user_id, created_at, expires_at, media_key) VALUES (?, ?, ?, ?, ?)',
+    digest(token), userId, nowIso(), new Date(Date.now() + maxAge).toISOString(), digest(media));
+  res.cookie('uit_media', media, { ...cookieOptions, maxAge });
+  return token;
 }
 
-function signBytes(payload) {
-  return crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
+export function destroySession(token, res) {
+  run('DELETE FROM sessions WHERE token = ?', digest(token));
+  res.clearCookie('uit_media', cookieOptions);
 }
 
-function hmacEqual(left, right) {
-  const a = Buffer.from(String(left));
-  const b = Buffer.from(String(right));
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+export function requireAuth(req, res, next) {
+  const token = req.get('authorization')?.match(/^Bearer ([\w-]+)$/)?.[1];
+  const user = token && get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
+    WHERE s.token = ? AND s.expires_at > ? AND u.suspended_at IS NULL`, digest(token), nowIso());
+  if (!user) return res.status(401).json({ error: 'Sign in to continue.' });
+  req.user = user;
+  req.token = token;
+  next();
 }
 
-function readSignedSession(token) {
-  const dot = String(token).lastIndexOf('.');
-  if (dot <= 0) return null;
-  const payload = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
-  if (!sig || !hmacEqual(signBytes(payload), sig)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    const sub = Number(data.sub);
-    if (!Number.isInteger(sub) || typeof data.exp !== 'number' || data.exp < Date.now()) {
-      return null;
+export function mediaViewer(req) {
+  const media = req.headers.cookie?.match(/(?:^|;\s*)uit_media=([\w-]+)/)?.[1];
+  if (!media) return null;
+  return get(`SELECT u.id FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.media_key = ? AND s.expires_at > ? AND u.suspended_at IS NULL`, digest(media), nowIso())?.id;
+}
+
+// Single-process burst protection for expensive sign-in and upload work.
+export function throttle(limit, ms = 60000) {
+  const attempts = new Map();
+  return function (req, res, next) {
+    const key = req.user?.id ?? req.ip;
+    const now = Date.now();
+    for (const [id, entry] of attempts) if (entry.until <= now) attempts.delete(id);
+    const entry = attempts.get(key) || { count: 0, until: now + ms };
+    attempts.set(key, entry);
+    if (++entry.count > limit) {
+      res.set('Retry-After', String(Math.ceil((entry.until - now) / 1000)));
+      return res.status(429).json({ error: 'Please wait a moment before trying again.' });
     }
-    return { sub, email: typeof data.email === 'string' ? data.email : null, exp: data.exp };
-  } catch {
-    return null;
-  }
-}
-
-/** Signed token so a later request can log you in even if the sessions table was lost. */
-export function createSession(userId, email) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: Number(userId),
-      email: normalizeEmail(email),
-      exp: Date.now() + SESSION_TTL_DAYS * 86400_000,
-    }),
-    'utf8',
-  ).toString('base64url');
-  return `${payload}.${signBytes(payload)}`;
-}
-
-export function destroySession(token) {
-  if (!token || token.includes('.')) return;
-  run('DELETE FROM sessions WHERE token = ?', token);
-}
-
-function readToken(req) {
-  const header = req.get('authorization') || '';
-  return header.startsWith('Bearer ') ? header.slice(7).trim() : null;
-}
-
-function loadAuthedUser(signed) {
-  const byId = get('SELECT id, email, created_at FROM users WHERE id = ?', signed.sub);
-  if (byId) return byId;
-  if (signed.email) return get('SELECT id, email, created_at FROM users WHERE email = ?', signed.email);
-  return undefined;
-}
-
-function touchUser(userId) {
-  db.prepare('UPDATE users SET last_active_at = ? WHERE id = ?').run(nowIso(), userId);
-}
-
-/** Populates req.user, or 401s. */
-export async function requireAuth(req, res, next) {
-  try {
-    const token = readToken(req);
-    if (!token) return res.status(401).json({ error: 'Sign in to continue.' });
-
-    const signed = readSignedSession(token);
-    if (signed) {
-      let user = loadAuthedUser(signed);
-      if (!user) {
-        await pullAccounts();
-        user = loadAuthedUser(signed);
-      }
-      if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
-      touchUser(user.id);
-      req.user = user;
-      req.token = token;
-      return next();
-    }
-
-    const session = get('SELECT * FROM sessions WHERE token = ?', token);
-    if (!session) return res.status(401).json({ error: 'Session expired. Sign in again.' });
-
-    if (new Date(session.expires_at).getTime() < Date.now()) {
-      destroySession(token);
-      return res.status(401).json({ error: 'Session expired. Sign in again.' });
-    }
-
-    const user = loadAuthedUser({ sub: session.user_id, email: null });
-    if (!user) return res.status(401).json({ error: 'Session expired. Sign in again.' });
-
-    touchUser(user.id);
-    req.user = user;
-    req.token = token;
     next();
-  } catch (err) {
-    next(err);
-  }
+  };
 }

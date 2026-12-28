@@ -1,3 +1,4 @@
+import SoundToggle from './SoundToggle';
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { api } from '../api';
@@ -15,7 +16,7 @@ const LINKS = [
 ];
 
 export default function NavBar() {
-  const { profile, signOut } = useAuth();
+  const { profile, signOut, moderator } = useAuth();
   const [unread, setUnread] = useState(0);
   const [admirers, setAdmirers] = useState(0);
 
@@ -59,9 +60,11 @@ export default function NavBar() {
             {link.to === '/admirers' && admirers > 0 && <span className="nav-badge">{admirers}</span>}
           </NavLink>
         ))}
+        {moderator && <NavLink to="/moderation">Review</NavLink>}
       </nav>
 
       <div className="site-user">
+        <SoundToggle />
         <img className="avatar sm" src={photoUrl(profile?.photos, profile?.displayName)} alt="" />
         <span>{profile?.displayName}</span>
         <button type="button" className="link-btn" onClick={signOut}>

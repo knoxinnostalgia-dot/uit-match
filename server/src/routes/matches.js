@@ -1,9 +1,10 @@
 import { Router } from 'express';
-import { requireAuth } from '../auth.js';
+import { adult, blocked } from '../pool.js';
+import { requireAuth, throttle } from '../auth.js';
 import { computeCompatibility } from '../compatibility.js';
 import { ACTIVITY_KEYS, BUDGET_ORDER, VENUES } from '../config.js';
 import { currentCampusSlot, minutesUntil } from '../campusclock.js';
-import { all, get, nowIso, run } from '../db.js';
+import { all, get, nowIso, run, transaction } from '../db.js';
 import { suggestDateIdeas } from '../dateideas.js';
 import { freeTimeFor, isValidCell, overlapCells } from '../freetime.js';
 import { publicProfile } from '../util.js';
@@ -18,7 +19,10 @@ function loadMatch(matchId, userId) {
     userId,
     userId,
   );
-  if (!match) return null;
+  if (!match || blocked(match.user_a, match.user_b)) return null;
+  for (const id of [match.user_a, match.user_b]) {
+    if (!adult(get('SELECT * FROM profiles WHERE user_id=?', id))) return null;
+  }
   return { match, otherId: match.user_a === userId ? match.user_b : match.user_a };
 }
 
@@ -55,7 +59,7 @@ matchesRouter.get('/matches', requireAuth, (req, res) => {
     req.user.id,
   );
 
-  const matches = rows.map((row) => {
+  const matches = rows.filter(row => loadMatch(row.id, req.user.id)).map((row) => {
     const otherId = row.user_a === req.user.id ? row.user_b : row.user_a;
     const profileRow = get('SELECT * FROM profiles WHERE user_id = ?', otherId);
     const lastMessage = get(
@@ -158,11 +162,12 @@ matchesRouter.get('/matches/:id/messages', requireAuth, (req, res) =>
       Number.isFinite(after) ? after : 0,
     );
 
-    run(
-      'UPDATE messages SET read_at = ? WHERE match_id = ? AND sender_id != ? AND read_at IS NULL',
+    if (messages.length) run(
+      'UPDATE messages SET read_at = ? WHERE match_id = ? AND sender_id != ? AND read_at IS NULL AND id <= ?',
       nowIso(),
       match.id,
       req.user.id,
+      messages.at(-1).id,
     );
 
     res.json({
@@ -176,7 +181,18 @@ matchesRouter.get('/matches/:id/messages', requireAuth, (req, res) =>
   }),
 );
 
-matchesRouter.post('/matches/:id/messages', requireAuth, (req, res) =>
+// Limit every route that can insert text into a conversation, including plan invitations.
+function allowMessage(req, res, next) {
+  const recent = get('SELECT COUNT(*) AS n FROM messages WHERE sender_id=? AND created_at>=?',
+    req.user.id, new Date(Date.now() - 60000).toISOString());
+  if (recent.n >= 30) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'Please wait a minute before sending more messages.' });
+  }
+  next();
+}
+
+matchesRouter.post('/matches/:id/messages', requireAuth, allowMessage, (req, res) =>
   withMatch(req, res, (match) => {
     const body = String(req.body?.body ?? '').trim();
     if (!body) return res.status(400).json({ error: 'Message is empty.' });
@@ -228,7 +244,7 @@ matchesRouter.get('/matches/:id/date-ideas', requireAuth, (req, res) =>
   }),
 );
 
-matchesRouter.post('/matches/:id/plans', requireAuth, (req, res) =>
+matchesRouter.post('/matches/:id/plans', requireAuth, allowMessage, (req, res) =>
   withMatch(req, res, (match) => {
     const { activity, title, description = '', day = null, slot = null, budget = 'low', venue = 'campus' } =
       req.body || {};
@@ -238,7 +254,7 @@ matchesRouter.post('/matches/:id/plans', requireAuth, (req, res) =>
     if (day !== null && !isValidCell(Number(day), String(slot))) {
       return res.status(400).json({ error: 'Pick a valid day and time.' });
     }
-    if (!(budget in BUDGET_ORDER)) return res.status(400).json({ error: 'Choose a valid budget.' });
+    if (!Object.hasOwn(BUDGET_ORDER, budget)) return res.status(400).json({ error: 'Choose a valid budget.' });
     if (!VENUES.some((v) => v.key === venue)) return res.status(400).json({ error: 'Choose a valid venue.' });
 
     const { lastInsertRowid } = run(
@@ -261,7 +277,7 @@ matchesRouter.post('/matches/:id/plans', requireAuth, (req, res) =>
       'INSERT INTO messages (match_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)',
       match.id,
       req.user.id,
-      `?? Suggested a plan: ${String(title).trim()}`,
+      `Suggested a plan: ${String(title).trim().slice(0, 120)}`,
       nowIso(),
     );
 
@@ -270,7 +286,7 @@ matchesRouter.post('/matches/:id/plans', requireAuth, (req, res) =>
   }),
 );
 
-matchesRouter.post('/plans/:planId/respond', requireAuth, (req, res) => {
+matchesRouter.post('/plans/:planId/respond', requireAuth, allowMessage, (req, res) => {
   const status = req.body?.status;
   if (!['accepted', 'declined'].includes(status)) return res.status(400).json({ error: 'Unknown response.' });
 
@@ -279,6 +295,7 @@ matchesRouter.post('/plans/:planId/respond', requireAuth, (req, res) => {
 
   const found = loadMatch(plan.match_id, req.user.id);
   if (!found) return res.status(404).json({ error: 'Plan not found.' });
+  if (plan.status !== 'proposed') return res.status(409).json({ error: 'This plan already has a response.' });
   if (plan.proposed_by === req.user.id) {
     return res.status(400).json({ error: 'Wait for them to respond to your plan.' });
   }
@@ -288,7 +305,7 @@ matchesRouter.post('/plans/:planId/respond', requireAuth, (req, res) => {
     'INSERT INTO messages (match_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)',
     plan.match_id,
     req.user.id,
-    status === 'accepted' ? `? Accepted: ${plan.title}` : `? Cannot make it: ${plan.title}`,
+    status === 'accepted' ? `Accepted: ${plan.title}` : `Cannot make it: ${plan.title}`,
     nowIso(),
   );
 
@@ -301,11 +318,12 @@ matchesRouter.post('/plans/:planId/respond', requireAuth, (req, res) => {
 
 matchesRouter.post('/blocks', requireAuth, (req, res) => {
   const blockedId = Number(req.body?.userId);
-  if (!Number.isInteger(blockedId) || blockedId === req.user.id) {
+  if (!Number.isInteger(blockedId) || blockedId === req.user.id || !get('SELECT 1 FROM profiles WHERE user_id=?', blockedId)) {
     return res.status(400).json({ error: 'Invalid profile.' });
   }
 
-  run(
+  transaction(() => {
+    run(
     'INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
     req.user.id,
     blockedId,
@@ -314,14 +332,15 @@ matchesRouter.post('/blocks', requireAuth, (req, res) => {
 
   const [a, b] = req.user.id < blockedId ? [req.user.id, blockedId] : [blockedId, req.user.id];
   run('UPDATE matches SET closed_at = ?, closed_by = ? WHERE user_a = ? AND user_b = ?', nowIso(), req.user.id, a, b);
+  });
 
   res.json({ ok: true });
 });
 
-matchesRouter.post('/reports', requireAuth, (req, res) => {
+matchesRouter.post('/reports', requireAuth, throttle(6), (req, res) => {
   const reportedId = Number(req.body?.userId);
   const reason = String(req.body?.reason || '').trim();
-  if (!Number.isInteger(reportedId) || !reason) return res.status(400).json({ error: 'Tell us what happened.' });
+  if (!Number.isInteger(reportedId) || !reason || reportedId === req.user.id || !get('SELECT 1 FROM profiles WHERE user_id=?', reportedId)) return res.status(400).json({ error: 'Tell us what happened.' });
 
   run(
     'INSERT INTO reports (reporter_id, reported_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -332,5 +351,41 @@ matchesRouter.post('/reports', requireAuth, (req, res) => {
     nowIso(),
   );
 
+  res.json({ ok: true });
+});
+// Provisioned by a trusted operator after review. No domain-based, first-user
+// or request-body path grants moderator access.
+function requireModerator(req, res, next) {
+  if (!get('SELECT 1 FROM moderators WHERE user_id=?', req.user.id)) {
+    return res.status(403).json({ error: 'Moderator access required.' });
+  }
+  next();
+}
+
+matchesRouter.get('/moderation', requireAuth, requireModerator, (req, res) => {
+  const reports = all(`SELECT r.id, r.reason, r.details, r.created_at AS createdAt,
+    p.display_name AS subject FROM reports r JOIN profiles p ON p.user_id=r.reported_id
+    WHERE r.status='open' AND r.reported_id<>? AND r.reporter_id<>? ORDER BY r.id LIMIT 50`,
+    req.user.id, req.user.id);
+  res.json({ reports });
+});
+
+matchesRouter.post('/moderation/:id', requireAuth, requireModerator, (req, res) => {
+  const decision = req.body?.decision;
+  if (!['dismissed', 'suspended'].includes(decision)) return res.status(400).json({ error: 'Choose a review outcome.' });
+  const report = get("SELECT * FROM reports WHERE id=? AND status='open' AND reported_id<>? AND reporter_id<>?",
+    Number(req.params.id), req.user.id, req.user.id);
+  if (!report) return res.status(404).json({ error: 'Report unavailable.' });
+  transaction(() => {
+    const now = nowIso();
+    run('UPDATE reports SET status=?, reviewed_at=?, reviewed_by=? WHERE id=?', decision, now, req.user.id, report.id);
+    if (decision === 'suspended') {
+      const id = report.reported_id;
+      run('UPDATE users SET suspended_at=? WHERE id=?', now, id);
+      run('DELETE FROM sessions WHERE user_id=?', id);
+      run('UPDATE profiles SET paused=1 WHERE user_id=?', id);
+      run('UPDATE matches SET closed_at=? WHERE (user_a=? OR user_b=?) AND closed_at IS NULL', now, id, id);
+    }
+  });
   res.json({ ok: true });
 });

@@ -114,7 +114,7 @@ async function restoreFromBlob() {
     blobEtag = result.blob?.etag || blobEtag;
   } catch (err) {
     if (err?.constructor?.name === 'BlobNotFoundError') return;
-    console.warn('Starting with an empty database:', err.message);
+    throw err;
   }
 }
 
@@ -188,16 +188,10 @@ function applyAccountRows(rows) {
   for (const row of rows) {
     const id = toNumber(row.id);
     if (!id || !row.email || !row.password_hash) continue;
-    try {
-      db.prepare('DELETE FROM users WHERE email = ? AND id != ?').run(row.email, id);
-    } catch {
-      // Keep the existing row if a foreign key blocks the cleanup.
-    }
-    const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+    // Never reassign a profile or its messages to a different mailbox.
+    const existing = get('SELECT id, email FROM users WHERE id = ? OR email = ?', id, row.email);
     if (existing) {
-      db.prepare(
-        'UPDATE users SET email = ?, password_hash = ?, created_at = COALESCE(?, created_at) WHERE id = ?',
-      ).run(row.email, row.password_hash, row.created_at || null, id);
+      if (existing.id !== id || existing.email !== row.email) throw new Error('Account identity conflict.');
     } else {
       db.prepare(
         'INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)',
@@ -238,7 +232,7 @@ export async function pullAccounts() {
     applyAccountRows(users);
   } catch (err) {
     if (err?.constructor?.name === 'BlobNotFoundError') return;
-    console.warn('Could not load accounts:', err.message);
+    throw err;
   }
 }
 
@@ -439,6 +433,15 @@ CREATE TABLE IF NOT EXISTS date_plans (
   responded_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS private_photos (
+  url TEXT PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  image BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS moderators (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  approved_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_swipes_target ON swipes (target_id, action);
 CREATE INDEX IF NOT EXISTS idx_messages_match ON messages (match_id, id);
 CREATE INDEX IF NOT EXISTS idx_matches_users ON matches (user_a, user_b);
@@ -469,5 +472,29 @@ ensureColumn('profiles', 'study_semester', 'INTEGER');
 ensureColumn('swipes', 'spark_note', 'TEXT');
 ensureColumn('swipes', 'spark_photo', 'INTEGER');
 
-db.exec(`UPDATE profiles SET study_year = 5 WHERE study_year IS NOT NULL AND study_year > 5`);
+ensureColumn('profiles', 'prompts', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('profiles', 'intention', 'TEXT');
+ensureColumn('profiles', 'campus_visible', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('profiles', 'paused', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('profiles', 'consented_at', 'TEXT');
+ensureColumn('profiles', 'filters', "TEXT NOT NULL DEFAULT '{}'");
+ensureColumn('users', 'suspended_at', 'TEXT');
+ensureColumn('sessions', 'media_key', 'TEXT');
+ensureColumn('reports', 'status', "TEXT NOT NULL DEFAULT 'open'");
+ensureColumn('reports', 'reviewed_at', 'TEXT');
+ensureColumn('reports', 'reviewed_by', 'INTEGER');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_media ON sessions(media_key)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_messages_rate ON messages(sender_id, created_at)');
+}
+
+export function transaction(work) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }

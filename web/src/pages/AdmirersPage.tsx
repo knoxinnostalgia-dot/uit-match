@@ -4,12 +4,14 @@ import { api } from '../api';
 import StageLoader from '../components/StageLoader';
 
 export default function AdmirersPage() {
+  const [error, setError] = useState(false);
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(() => {
     api<{ count: number }>('/api/admirers')
       .then((data) => setCount(data.count))
+      .catch(() => setError(true))
       .finally(() => setLoading(false));
   }, []);
 
@@ -20,7 +22,7 @@ export default function AdmirersPage() {
       <header className="page-hero">
         <div>
           <p className="eyebrow">Likes</p>
-          <h1 className="page-title">Someone liked you</h1>
+          <h1 className="page-title">Your likes</h1>
           <p className="page-sub">
             You will not see who it is yet. Keep swiping on Discover. If you like them back, it becomes a match
             and you both unlock the full profile.
@@ -28,7 +30,7 @@ export default function AdmirersPage() {
         </div>
       </header>
 
-      {loading ? (
+      {error ? <p role="alert" className="error-box">Could not load likes.</p> : loading ? (
         <StageLoader label="Checking likes…" />
       ) : count === 0 ? (
         <div className="empty-panel">

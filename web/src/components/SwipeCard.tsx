@@ -32,7 +32,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
 
   useEffect(() => {
     if (!exit) return undefined;
-    const timer = setTimeout(() => onExited(exit), EXIT_MS);
+    const timer = setTimeout(() => onExited(exit), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : EXIT_MS);
     return () => clearTimeout(timer);
   }, [exit, onExited]);
 
@@ -108,7 +108,8 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={() => { start.current = null; setDrag({ x: 0, y: 0 }); setDragging(false); }}
+      aria-hidden={!isTop}
     >
       <div
         className="card-photo"
@@ -135,7 +136,7 @@ export default function SwipeCard({ card, isTop, depth, forcedExit, onExited, on
       <div className="card-body">
         <div className="card-heading">
           <div>
-            <p className="verified-badge">UIT student</p>
+            {card.intention && <p className="profile-intention">{card.intention}</p>}
             <div className="card-name">
               {firstName(card.displayName)}, {card.age}
             </div>

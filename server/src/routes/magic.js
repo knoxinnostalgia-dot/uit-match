@@ -25,7 +25,7 @@ function todayOverlap(viewerId, targetId, dayIndex) {
   return cells.filter((cell) => cell.day === dayIndex).length;
 }
 
-function decorateFate(me, candidate, freeTime, compatibility, todayCount) {
+function decorateFate(viewer, candidate, freeTime, compatibility, todayCount) {
   return {
     ...candidate,
     likesMe: false,
@@ -37,7 +37,7 @@ function decorateFate(me, candidate, freeTime, compatibility, todayCount) {
       overlapCount: freeTime.overlapCount,
       hint: freeTime.hint,
       todayCount,
-      sameMajor: Boolean(me.major) && me.major === candidate.major,
+      sameMajor: Boolean(viewer.major) && viewer.major === candidate.major,
       sharedInterests: compatibility.sharedInterests || [],
       score: compatibility.score,
     }),
@@ -61,7 +61,7 @@ magicRouter.get('/fate', requireAuth, (req, res) => {
     if (already) {
       return res.json({ date: dateKey, weekday: weekday?.label ?? null, person: null, used: true });
     }
-    const row = get('SELECT * FROM profiles WHERE user_id = ? AND is_complete = 1', locked.target_id);
+    const [row] = listEligibleRows(req.user.id, me, { target: locked.target_id });
     if (!row) return res.json({ date: dateKey, weekday: weekday?.label ?? null, person: null, used: true });
     const candidate = publicProfile(row);
     const freeTime = freeTimeFor(req.user.id, row.user_id, 'summary');
@@ -70,7 +70,7 @@ magicRouter.get('/fate', requireAuth, (req, res) => {
     return res.json({
       date: dateKey,
       weekday: weekday?.label ?? null,
-      person: decorateFate(me, candidate, freeTime, compatibility, todayCount),
+      person: decorateFate(viewer, candidate, freeTime, compatibility, todayCount),
     });
   }
 
@@ -116,7 +116,7 @@ magicRouter.get('/fate', requireAuth, (req, res) => {
   res.json({
     date: dateKey,
     weekday: weekday?.label ?? null,
-    person: decorateFate(me, pick.candidate, pick.freeTime, pick.compatibility, pick.todayCount),
+    person: decorateFate(viewer, pick.candidate, pick.freeTime, pick.compatibility, pick.todayCount),
   });
 });
 
@@ -124,25 +124,7 @@ magicRouter.get('/admirers', requireAuth, (req, res) => {
   const me = requireOwnProfile(req, res);
   if (!me) return;
 
-  const row = get(
-    `SELECT COUNT(*) AS n
-     FROM swipes s
-     JOIN profiles p ON p.user_id = s.swiper_id AND p.is_complete = 1
-     WHERE s.target_id = ?
-       AND s.action IN ('like', 'superlike')
-       AND NOT EXISTS (SELECT 1 FROM swipes mine WHERE mine.swiper_id = ? AND mine.target_id = s.swiper_id)
-       AND NOT EXISTS (
-             SELECT 1 FROM blocks b
-             WHERE (b.blocker_id = ? AND b.blocked_id = s.swiper_id)
-                OR (b.blocker_id = s.swiper_id AND b.blocked_id = ?)
-           )`,
-    req.user.id,
-    req.user.id,
-    req.user.id,
-    req.user.id,
-  );
-
-  res.json({ count: Number(row?.n ?? 0) });
+  res.json({ count: listEligibleRows(req.user.id, me, { incoming: true }).length });
 });
 
 magicRouter.get('/serendipity', requireAuth, (req, res) => {

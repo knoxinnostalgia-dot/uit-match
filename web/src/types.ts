@@ -4,7 +4,12 @@ export type BudgetKey = 'free' | 'low' | 'medium';
 export type VenueKey = 'campus' | 'nearby' | 'either';
 export type SlotKey = 'l1' | 'l2' | 'l3' | 'lunch' | 'l4' | 'l5' | 'l6';
 
+export interface PersonalPrompt { question: string; answer: string }
+export interface Filters { year?: number; semester?: number; major?: string; interest?: string; intention?: string }
+
 export interface Profile {
+  prompts: PersonalPrompt[];
+  intention: string | null;
   userId: number;
   displayName: string;
   age: number;
@@ -18,6 +23,10 @@ export interface Profile {
 }
 
 export interface OwnProfile extends Profile {
+  consented: boolean;
+  campusVisible: boolean;
+  paused: boolean;
+  filters: Filters;
   email: string;
   birthdate: string;
   interestedIn: Preference;
@@ -160,6 +169,8 @@ export interface AvailabilityState {
 }
 
 export interface Meta {
+  prompts: string[];
+  intentions: string[];
   majors: string[];
   studyYears: number[];
   studySemesters: number[];

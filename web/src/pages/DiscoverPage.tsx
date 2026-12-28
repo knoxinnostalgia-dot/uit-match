@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom';
+import SafetySheet from '../components/SafetySheet';
+import { cue } from '../sound';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import ChemistryOrbit from '../components/ChemistryOrbit';
@@ -23,6 +26,7 @@ interface NewMatch {
 
 export default function DiscoverPage() {
   const { profile } = useAuth();
+  const [safety, setSafety] = useState<DeckCard | null>(null);
   const [cards, setCards] = useState<DeckCard[]>([]);
   const [fate, setFate] = useState<DeckCard | null>(null);
   const [weekday, setWeekday] = useState<string | null>(null);
@@ -45,12 +49,13 @@ export default function DiscoverPage() {
       api<{ count: number }>('/api/admirers'),
     ])
       .then(([deck, today, likes]) => {
-        setFate(today.person);
+        const pick = deck.cards.length > 1 ? today.person : null;
+        setFate(pick);
         setWeekday(today.weekday);
         setLikeCount(likes.count);
         setCards(
-          today.person
-            ? deck.cards.filter((card) => card.userId !== today.person?.userId)
+          pick
+            ? deck.cards.filter((card) => card.userId !== pick.userId)
             : deck.cards,
         );
       })
@@ -67,25 +72,31 @@ export default function DiscoverPage() {
   }, [top?.userId]);
 
   const swipe = useCallback(
-    (userId: number, action: SwipeAction, extra: { sparkNote?: string; sparkPhoto?: number } = {}) => {
+    (userId: number, action: SwipeAction, extra: { sparkNote?: string; sparkPhoto?: number; sparkPrompt?: number } = {}) => {
       setCards((current) => current.filter((card) => card.userId !== userId));
       setFate((current) => (current?.userId === userId ? null : current));
-      setCanRewind(action === 'pass');
+      setError('');
+      setCanRewind(false);
+      cue(action === 'pass' ? 'pass' : 'like');
 
       api<{ match: NewMatch | null }>('/api/swipes', {
         method: 'POST',
         body: { targetId: userId, action, ...extra },
       })
         .then((data) => {
-          if (data.match) setNewMatch(data.match);
+          setCanRewind(action === 'pass');
+          if (data.match) {
+            cue('match');
+            setNewMatch(data.match);
+          }
           return api<{ count: number }>('/api/admirers');
         })
         .then((likes) => {
           if (likes && 'count' in likes) setLikeCount(likes.count);
         })
-        .catch(() => undefined);
+        .catch(err => { setError(err instanceof Error ? err.message : 'Please try again.'); load(); });
     },
-    [],
+    [load],
   );
 
   const commit = useCallback(
@@ -104,7 +115,8 @@ export default function DiscoverPage() {
       await api('/api/swipes/rewind', { method: 'POST' });
       setCanRewind(false);
       load();
-    } catch {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cannot undo this pass.');
       setCanRewind(false);
     } finally {
       setRewindBusy(false);
@@ -113,16 +125,24 @@ export default function DiscoverPage() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (!top || forcedExit || newMatch || sparkFor) return;
+      if (event.repeat || safety || !top || forcedExit || newMatch || sparkFor) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (event.key === 'ArrowRight') setForcedExit('right');
       else if (event.key === 'ArrowLeft') setForcedExit('left');
       else if (event.key === 'ArrowUp') setForcedExit('up');
+      else return;
+      event.preventDefault();
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [top, forcedExit, newMatch, sparkFor]);
+  }, [top, forcedExit, newMatch, sparkFor, safety]);
 
+  if (profile?.paused) return <div className="empty-panel">
+    <span className="big" aria-hidden>☾</span>
+    <h1 className="page-title">Discovery is paused</h1>
+    <p className="muted">You’re hidden from new people. Your existing conversations stay open.</p>
+    <Link className="btn btn-sm" to="/profile#filters">Manage visibility</Link>
+  </div>;
   return (
     <>
       <header className="page-hero">
@@ -130,29 +150,19 @@ export default function DiscoverPage() {
           <p className="eyebrow">Discover</p>
           <h1 className="page-title">Someone on campus</h1>
           <p className="page-sub">
-            Fate picks one person a day from overlapping lecture gaps. Write a spark on a photo if you want them to
-            see why.
+            Ages {profile?.minAge}–{profile?.maxAge} · {Object.values(profile?.filters ?? {}).join(' · ') || 'All campus details'}
+            {' · '}<Link to="/profile#filters">Edit preferences</Link>
           </p>
         </div>
       </header>
 
-      {error && <div className="error-box">{error}</div>}
+      {error && <div role="alert" className="error-box">{error}</div>}
 
       {likeCount > 0 && (
         <p className="notice" style={{ marginBottom: 22 }}>
           {likeCount === 1 ? 'Someone liked you.' : `${likeCount} people liked you.`}{' '}
           You will not see who until you like them back on Discover — then it becomes a match.
         </p>
-      )}
-
-      {!loading && fate && (
-        <FateCard
-          person={fate}
-          weekday={weekday}
-          onLike={() => swipe(fate.userId, 'like')}
-          onPass={() => swipe(fate.userId, 'pass')}
-          onSpark={() => setSparkFor(fate)}
-        />
       )}
 
       <div className="discover-layout">
@@ -165,8 +175,7 @@ export default function DiscoverPage() {
                 <span className="big">♥</span>
                 <strong>No classmates to show yet</strong>
                 <p className="muted" style={{ margin: 0, lineHeight: 1.65 }}>
-                  UIT Match never fills the deck with fake profiles. Invite a friend to sign up
-                  with their university email, then come back here.
+                  Try widening your filters or come back when more people have joined.
                 </p>
                 <button className="btn btn-ghost btn-sm" type="button" onClick={load}>
                   Refresh
@@ -267,7 +276,7 @@ export default function DiscoverPage() {
                       {top.freeTime.overlapCount} overlapping free{' '}
                       {top.freeTime.overlapCount === 1 ? 'period' : 'periods'}
                     </strong>
-                    {top.freeTime.hint ? ` — ${top.freeTime.hint}` : ''}. The full timetable stays private until you both like each other.
+                    {top.freeTime.hint ? ` — ${top.freeTime.hint}` : ''}. Only shared times are available after matching.
                   </p>
                 ) : (
                   <p className="muted">
@@ -278,6 +287,10 @@ export default function DiscoverPage() {
                 )}
               </article>
 
+              {top.prompts.map(item => <article className="answer-block" key={item.question}>
+                <p className="label">{item.question}</p><p>{item.answer}</p>
+              </article>)}
+              <button type="button" className="link-btn" onClick={() => setSafety(top)}>Block or report</button>
               {top.bio && (
                 <article className="prompt-card">
                   <p className="label-quiet">About</p>
@@ -307,22 +320,35 @@ export default function DiscoverPage() {
             <div className="panel-empty">
               <h2>Your campus deck</h2>
               <p className="muted">
-                Profiles appear here when other UIT students sign up and finish their timetable. Nobody is generated.
+                Your preferences and theirs must line up. Only people who choose to share campus details appear in academic filters.
               </p>
             </div>
           )}
         </aside>
       </div>
 
+      {!loading && fate && (
+        <FateCard
+          person={fate}
+          weekday={weekday}
+          onSafety={() => setSafety(fate)}
+          onLike={() => swipe(fate.userId, 'like')}
+          onPass={() => swipe(fate.userId, 'pass')}
+          onSpark={() => setSparkFor(fate)}
+        />
+      )}
+
+      {safety && <SafetySheet userId={safety.userId} name={safety.displayName} onClose={() => setSafety(null)}
+        onDone={() => { setSafety(null); load(); }} />}
       {sparkFor && (
         <SparkSheet
           card={sparkFor}
           photoIndex={sparkFor.userId === top?.userId ? photoIndex : 0}
           onClose={() => setSparkFor(null)}
-          onSend={(note, index) => {
+          onSend={(note, index, prompt) => {
             const target = sparkFor;
             setSparkFor(null);
-            swipe(target.userId, 'like', { sparkNote: note, sparkPhoto: index });
+            swipe(target.userId, 'like', { sparkNote: note, sparkPhoto: index, sparkPrompt: prompt });
           }}
         />
       )}

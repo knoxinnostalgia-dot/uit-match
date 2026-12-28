@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { requireAuth } from '../auth.js';
+import { requireAuth, throttle } from '../auth.js';
 import { computeCompatibility } from '../compatibility.js';
-import { all, get, nowIso, pairKey, run } from '../db.js';
+import { all, get, nowIso, pairKey, run, transaction } from '../db.js';
 import { freeTimeFor } from '../freetime.js';
 import { listEligibleRows } from '../pool.js';
 import { publicProfile } from '../util.js';
@@ -18,15 +18,6 @@ function requireOwnProfile(req, res) {
     return null;
   }
   return profile;
-}
-
-function sparkFromBody(body) {
-  const note = String(body?.sparkNote ?? '').trim().slice(0, 120);
-  const photoIndex = Number.isInteger(Number(body?.sparkPhoto)) ? Number(body.sparkPhoto) : null;
-  return {
-    note: note || null,
-    photo: note && photoIndex !== null && photoIndex >= 0 ? photoIndex : note ? 0 : null,
-  };
 }
 
 function dropSparkMessages(matchId, userA, userB) {
@@ -89,13 +80,13 @@ discoverRouter.post('/swipes/rewind', requireAuth, (req, res) => {
   res.json({ ok: true, restoredId: last.target_id });
 });
 
-discoverRouter.post('/swipes', requireAuth, (req, res) => {
+discoverRouter.post('/swipes', requireAuth, throttle(80), (req, res) => {
   const me = requireOwnProfile(req, res);
   if (!me) return;
 
   const targetId = Number(req.body?.targetId);
   const action = req.body?.action;
-  const spark = sparkFromBody(req.body);
+
 
   if (!['like', 'pass', 'superlike'].includes(action)) {
     return res.status(400).json({ error: 'Unknown swipe action.' });
@@ -104,44 +95,54 @@ discoverRouter.post('/swipes', requireAuth, (req, res) => {
     return res.status(400).json({ error: 'Invalid profile.' });
   }
 
-  const target = get('SELECT * FROM profiles WHERE user_id = ? AND is_complete = 1', targetId);
+  const [target] = listEligibleRows(req.user.id, me, { target: targetId });
   if (!target) return res.status(404).json({ error: 'That profile is no longer available.' });
+  const card = publicProfile(target);
+  const { sparkPhoto, sparkPrompt } = req.body;
+  let sparkNote = String(req.body.sparkNote || '').trim().slice(0, 120) || null;
+  if (sparkPrompt != null) {
+    if (!Number.isInteger(sparkPrompt) || !card.prompts[sparkPrompt]) return res.status(400).json({ error: 'That prompt is unavailable.' });
+    sparkNote = 'Liked your answer to “' + card.prompts[sparkPrompt].question + '”' + (sparkNote ? ': ' + sparkNote : '');
+  } else if (sparkPhoto != null) {
+    if (!Number.isInteger(sparkPhoto) || !card.photos[sparkPhoto]) return res.status(400).json({ error: 'That photo is unavailable.' });
+    sparkNote ||= 'Liked your photo';
+  }
+  const match = transaction(() => {
+    run(
+      `INSERT INTO swipes (swiper_id, target_id, action, created_at, spark_note, spark_photo)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (swiper_id, target_id) DO NOTHING`,
+      req.user.id,
+      targetId,
+      action,
+      nowIso(),
+      action === 'pass' ? null : sparkNote,
+      action === 'pass' ? null : sparkPhoto ?? null,
+    );
 
-  const sparkNote = action === 'pass' ? null : spark.note;
-  const sparkPhoto = action === 'pass' ? null : spark.photo;
+    if (action === 'pass') return null;
 
-  run(
-    `INSERT INTO swipes (swiper_id, target_id, action, created_at, spark_note, spark_photo)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT (swiper_id, target_id) DO NOTHING`,
-    req.user.id,
-    targetId,
-    action,
-    nowIso(),
-    sparkNote,
-    sparkPhoto,
-  );
+    const reciprocal = get(
+      `SELECT 1 FROM swipes WHERE swiper_id = ? AND target_id = ? AND action IN ('like', 'superlike')`,
+      targetId,
+      req.user.id,
+    );
+    if (!reciprocal) return null;
 
-  if (action === 'pass') return res.json({ match: null });
+    const [userA, userB] = pairKey(req.user.id, targetId);
+    run(
+      `INSERT INTO matches (user_a, user_b, created_at) VALUES (?, ?, ?)
+       ON CONFLICT (user_a, user_b) DO NOTHING`,
+      userA,
+      userB,
+      nowIso(),
+    );
+    const match = get('SELECT * FROM matches WHERE user_a = ? AND user_b = ?', userA, userB);
+    dropSparkMessages(match.id, req.user.id, targetId);
 
-  const reciprocal = get(
-    `SELECT 1 FROM swipes WHERE swiper_id = ? AND target_id = ? AND action IN ('like', 'superlike')`,
-    targetId,
-    req.user.id,
-  );
-  if (!reciprocal) return res.json({ match: null });
-
-  const [userA, userB] = pairKey(req.user.id, targetId);
-  run(
-    `INSERT INTO matches (user_a, user_b, created_at) VALUES (?, ?, ?)
-     ON CONFLICT (user_a, user_b) DO UPDATE SET closed_at = NULL, closed_by = NULL`,
-    userA,
-    userB,
-    nowIso(),
-  );
-  const match = get('SELECT * FROM matches WHERE user_a = ? AND user_b = ?', userA, userB);
-  dropSparkMessages(match.id, req.user.id, targetId);
-
+    return match;
+  });
+  if (!match) return res.json({ match: null });
   const sparkRows = all(
     `SELECT swiper_id, spark_note, spark_photo FROM swipes
      WHERE spark_note IS NOT NULL AND trim(spark_note) != ''

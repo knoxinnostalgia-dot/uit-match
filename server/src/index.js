@@ -15,7 +15,8 @@ import {
   SLOTS,
   STUDY_SEMESTERS,
   STUDY_YEARS,
-  UPLOADS_DIR,
+  INTENTIONS,
+  PROMPTS,
   VENUES,
 } from './config.js';
 import { beginRequest, initDb, persistIfDirty, persistenceMode, runExclusive, usesBlob } from './db.js';
@@ -23,12 +24,12 @@ import { authRouter } from './routes/auth.js';
 import { discoverRouter } from './routes/discover.js';
 import { matchesRouter } from './routes/matches.js';
 import { magicRouter } from './routes/magic.js';
-import { profileRouter } from './routes/profile.js';
+import { profileRouter, servePhoto } from './routes/profile.js';
 
 const app = express();
 
 app.use(express.json({ limit: '1mb' }));
-app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
 
 /**
  * Reload sqlite from Blob, then save it again before the response leaves.
@@ -78,12 +79,17 @@ app.use((req, res, next) => {
   }).catch(next);
 });
 
+app.get('/uploads/:file', servePhoto);
+app.use('/uploads', (_req, res) => res.sendStatus(404));
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, persistence: persistenceMode() }));
 
 /** Everything the client needs to render pickers, kept in one place. */
 app.get('/api/meta', (_req, res) => {
   res.json({
     majors: MAJORS,
+    intentions: INTENTIONS,
+    prompts: PROMPTS,
     studyYears: STUDY_YEARS,
     studySemesters: STUDY_SEMESTERS,
     interests: INTEREST_TAGS,
@@ -114,9 +120,9 @@ if (fs.existsSync(distDir)) {
 }
 
 app.use((err, _req, res, _next) => {
-  const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
+  const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : err.name === 'MulterError' ? 400 : 500);
   if (status >= 500) console.error(err);
-  res.status(status).json({ error: err.message || 'Something went wrong.' });
+  res.status(status).json({ error: status >= 500 ? 'Something went wrong. Please try again.' : err.message });
 });
 
 await initDb();
@@ -129,8 +135,8 @@ if (process.env.VERCEL && !usesBlob()) {
 
 export default app;
 
-if (!process.env.VERCEL) {
-  app.listen(PORT, '0.0.0.0', () => {
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, process.env.HOST || '127.0.0.1', () => {
     console.log(`UIT Match API listening on http://localhost:${PORT}`);
     console.log(`Campus domains: ${ALLOWED_EMAIL_DOMAINS.join(', ')}`);
   });

@@ -1,6 +1,7 @@
+import { cue } from '../sound';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 import PlanDatePanel from '../components/PlanDatePanel';
 import SafetySheet from '../components/SafetySheet';
 import StageLoader from '../components/StageLoader';
@@ -17,6 +18,7 @@ export default function ChatPage() {
 
   const [detail, setDetail] = useState<MatchDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [showPlan, setShowPlan] = useState(searchParams.get('plan') === '1');
@@ -42,11 +44,18 @@ export default function ChatPage() {
       api<{ messages: Message[] }>(`/api/matches/${matchId}/messages?after=${lastId.current}`)
         .then((data) => {
           if (!active.current || data.messages.length === 0) return;
-          lastId.current = data.messages[data.messages.length - 1].id;
-          setMessages((current) => [...current, ...data.messages]);
+          lastId.current = Math.max(lastId.current, data.messages[data.messages.length - 1].id);
+          setMessages(current => {
+            const ids = new Set(current.map(m => m.id));
+            return [...current, ...data.messages.filter(m => !ids.has(m.id))].sort((a,b) => a.id - b.id);
+          });
         })
-        .catch(() => undefined),
-    [matchId],
+        .catch(err => {
+          if (!active.current) return;
+          if (err instanceof ApiError && [401, 404].includes(err.status)) navigate('/matches', { replace: true });
+          else setError('Could not refresh this conversation.');
+        }),
+    [matchId, navigate],
   );
 
   // Reset the cursor when switching conversations, otherwise a high lastId
@@ -64,13 +73,14 @@ export default function ChatPage() {
   }, [matchId, pullMessages]);
 
   useEffect(() => {
-    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: 'smooth' });
+    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [messages.length]);
 
   async function send(event: FormEvent) {
     event.preventDefault();
     const body = draft.trim();
-    if (!body) return;
+    if (!body || sending) return;
+    setError('');
 
     setSending(true);
     setDraft('');
@@ -79,10 +89,12 @@ export default function ChatPage() {
         method: 'POST',
         body: { body },
       });
-      lastId.current = data.message.id;
-      setMessages((current) => [...current, data.message]);
-    } catch {
-      setDraft(body);
+      cue('send');
+      setMessages(current => current.some(m => m.id === data.message.id) ? current : [...current, data.message]);
+      pullMessages();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send.');
+      setDraft(current => current || body);
     } finally {
       setSending(false);
     }
@@ -156,6 +168,10 @@ export default function ChatPage() {
               <strong>{detail.compatibility.score}%</strong>
               <span>compatible</span>
             </div>
+            {detail.profile.intention && <p>{detail.profile.intention}</p>}
+            {detail.profile.prompts.map(item => <div className="answer-block" key={item.question}>
+              <strong>{item.question}</strong><p>{item.answer}</p>
+            </div>)}
             {detail.profile.bio && <p className="panel-bio">{detail.profile.bio}</p>}
             {detail.profile.interests.length > 0 && (
               <>
@@ -287,9 +303,11 @@ export default function ChatPage() {
           })}
         </div>
 
+        {error && <p role="alert" className="error-box">{error}</p>}
         <form className="composer" onSubmit={send}>
           <input
             className="input"
+            aria-label="Message"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={`Message ${given}…`}

@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import { api } from '../api';
+import SoundToggle from '../components/SoundToggle';
+import { PersonalFields, Visibility, usePersonalFields } from '../components/PersonalFields';
 import AcademicFields from '../components/AcademicFields';
 import AvailabilityGrid from '../components/AvailabilityGrid';
 import BrandMark from '../components/BrandMark';
@@ -10,6 +12,8 @@ import type { AvailabilityState, Gender, OwnProfile, Preference, SlotKey } from 
 
 export default function OnboardingPage() {
   const { meta, refreshProfile, signOut, email } = useAuth();
+  const personal = usePersonalFields();
+  const uploaded = useRef(new Set<File>());
   const [step, setStep] = useState<1 | 2>(1);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,21 +46,31 @@ export default function OnboardingPage() {
   }
 
   async function saveProfile() {
+    if (busy) return;
     setError('');
+    if (!personal.paused && !personal.consent) {
+      setError('Confirm your age and sharing choice before joining discovery.');
+      window.scrollTo(0, 0);
+      return;
+    }
     setBusy(true);
     try {
       await api<{ profile: OwnProfile }>('/api/profile/me', {
         method: 'PUT',
-        body: { displayName, birthdate, gender, interestedIn, major: major || null, studyYear, studySemester, bio, interests },
+        body: { ...personal.payload, paused: true, displayName, birthdate, gender, interestedIn, major: major || null, studyYear, studySemester, bio, interests },
       });
       for (const { file } of pendingPhotos) {
+        if (uploaded.current.has(file)) continue;
         const form = new FormData();
         form.append('photo', file);
         await api('/api/profile/photos', { method: 'POST', formData: form });
+        uploaded.current.add(file);
       }
       setStep(2);
+      window.scrollTo(0, 0);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your profile.');
+      window.scrollTo(0, 0);
     } finally {
       setBusy(false);
     }
@@ -79,6 +93,7 @@ export default function OnboardingPage() {
       } else {
         await api<AvailabilityState>('/api/profile/availability', { method: 'PUT', body: { enabled: false } });
       }
+      if (!personal.paused) await api('/api/profile/me', { method: 'PUT', body: { paused: false } });
       await refreshProfile();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save.');
@@ -93,20 +108,20 @@ export default function OnboardingPage() {
           <BrandMark />
           UIT Match
         </div>
-        <button type="button" className="link-btn" onClick={signOut}>Sign out</button>
+        <div className="site-user"><SoundToggle /><button type="button" className="link-btn" onClick={signOut}>Sign out</button></div>
       </header>
-      <main className={step === 1 ? 'stage' : 'stage stage-narrow'}>
+      <main key={step} className={step === 1 ? 'stage' : 'stage stage-narrow'}>
         {step === 1 ? (
           <div className="onboard-split">
           <div className="panel">
             <p className="eyebrow">Step 1 of 2</p>
             <h1 className="page-title">Set up your profile</h1>
-            <p className="page-sub">Signed in as {email}. This is what other UIT students will see.</p>
+            <p className="page-sub">Signed in as {email}. Choose a name you’re comfortable sharing. Leave out student numbers and contact details.</p>
 
-            {error && <div className="error-box">{error}</div>}
+            {error && <div className="error-box" role="alert">{error}</div>}
 
             <div className="field">
-              <label className="label" htmlFor="name">Name</label>
+              <label className="label" htmlFor="name">Display name</label>
               <input id="name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="What should people call you?" />
             </div>
 
@@ -139,7 +154,7 @@ export default function OnboardingPage() {
               <input
                 ref={fileInput}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 hidden
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -152,7 +167,7 @@ export default function OnboardingPage() {
             </div>
 
             <div className="field">
-              <label className="label" htmlFor="dob">Date of birth</label>
+              <label className="label" htmlFor="dob">Date of birth · private, 18+</label>
               <input id="dob" className="input" type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} />
             </div>
 
@@ -189,6 +204,7 @@ export default function OnboardingPage() {
               onYear={setStudyYear}
               onSemester={setStudySemester}
             />
+            <PersonalFields fields={personal} meta={meta} />
 
             <div className="field">
               <label className="label" htmlFor="bio">About you</label>
@@ -199,13 +215,14 @@ export default function OnboardingPage() {
               <span className="label">Interests {interests.length > 0 && `(${interests.length}/10)`}</span>
               <div className="chips">
                 {meta.interests.map((tag) => (
-                  <button key={tag} type="button" className={`chip${interests.includes(tag) ? ' selected' : ''}`} onClick={() => toggleInterest(tag)}>
+                  <button key={tag} type="button" aria-pressed={interests.includes(tag)} className={`chip${interests.includes(tag) ? ' selected' : ''}`} onClick={() => toggleInterest(tag)}>
                     {meta.interestEmoji[tag] ?? '✨'} {tag}
                   </button>
                 ))}
               </div>
             </div>
 
+            <Visibility fields={personal} />
             <button className={`btn${busy ? ' is-busy' : ''}`} type="button" disabled={busy || !displayName || !birthdate} onClick={saveProfile}>
               {busy ? 'Saving…' : 'Continue'}
             </button>
@@ -216,9 +233,10 @@ export default function OnboardingPage() {
               name={displayName}
               age={ageFrom(birthdate)}
               photo={pendingPhotos[0]?.preview}
-              major={major}
-              year={studyYear}
-              semester={studySemester}
+              major={personal.campusVisible ? major : undefined}
+              year={personal.campusVisible ? studyYear : undefined}
+              semester={personal.campusVisible ? studySemester : undefined}
+              intention={personal.intention}
               bio={bio}
               interests={interests}
             />
@@ -229,17 +247,15 @@ export default function OnboardingPage() {
             <p className="eyebrow">Step 2 of 2</p>
             <h1 className="page-title">When are you free?</h1>
             <p className="page-sub">
-              Tick the UIT lecture periods when you have no class. Six one-hour lectures, 10 minutes
-              between each, lunch 11:50–12:40. Other students only see how many periods you share — never this grid.
+              Choose only the times you’re comfortable sharing with matches. This step is optional.
             </p>
 
-            {error && <div className="error-box">{error}</div>}
+            {error && <div className="error-box" role="alert">{error}</div>}
 
             <AvailabilityGrid meta={meta} selected={cells} onChange={setCells} />
 
             <p className="notice" style={{ marginTop: 14 }}>
-              Other students only ever see a <strong>count</strong> of the periods you both have free. Your grid stays
-              private, even after you match.
+              Discovery shows a count and general overlap. After a mutual match, you both see shared times. Leave unshared periods blank.
             </p>
 
             <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>

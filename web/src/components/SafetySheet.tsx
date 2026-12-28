@@ -11,7 +11,7 @@ const REASONS = [
 ];
 
 interface Props {
-  matchId: number;
+  matchId?: number;
   userId: number;
   name: string;
   onClose: () => void;
@@ -68,11 +68,11 @@ export default function SafetySheet({ matchId, userId, name, onClose, onDone }: 
         {mode === 'menu' ? (
           <>
             <h2 className="page-title" style={{ marginTop: 0 }}>{name}</h2>
-            <p className="page-sub">Unmatching hides the conversation. Blocking also hides them from Discover.</p>
+            <p className="page-sub">Blocking hides this profile and closes any conversation.</p>
             {error && <div className="error-box">{error}</div>}
-            <button className="menu-item" type="button" disabled={busy} onClick={unmatch}>
+            {matchId && <button className="menu-item" type="button" disabled={busy} onClick={unmatch}>
               Unmatch
-            </button>
+            </button>}
             <button className="menu-item danger" type="button" disabled={busy} onClick={block}>
               Block
             </button>

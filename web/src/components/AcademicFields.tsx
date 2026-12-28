@@ -9,7 +9,7 @@ interface Props {
 
 export default function AcademicFields({ year, semester, onYear, onSemester }: Props) {
   const { meta } = useAuth();
-  const years = meta?.studyYears ?? [1, 2, 3, 4, 5];
+  const years = meta?.studyYears ?? [1, 2, 3, 4];
   const semesters = meta?.studySemesters ?? [1, 2];
 
   return (

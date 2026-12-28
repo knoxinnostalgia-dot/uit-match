@@ -1,16 +1,11 @@
-import { BUDGET_ORDER, MAX_PHOTOS, VENUES } from './config.js';
-
-/** Age expression reused by the discovery query so JS and SQL agree on "how old is this person". */
-export const SQL_AGE = "CAST((julianday('now') - julianday(p.birthdate)) / 365.25 AS INTEGER)";
+import { BUDGET_ORDER, VENUES, MAJORS, STUDY_YEARS, STUDY_SEMESTERS, INTEREST_TAGS, INTENTIONS, PROMPTS } from './config.js';
 
 export function calcAge(birthdate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthdate)) return null;
   const dob = new Date(birthdate);
-  if (Number.isNaN(dob.getTime())) return null;
-  const now = new Date();
-  let age = now.getFullYear() - dob.getFullYear();
-  const monthDelta = now.getMonth() - dob.getMonth();
-  if (monthDelta < 0 || (monthDelta === 0 && now.getDate() < dob.getDate())) age -= 1;
-  return age;
+  if (!Number.isFinite(dob.getTime()) || dob.toISOString().slice(0, 10) !== birthdate) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  return Number(today.slice(0, 4)) - Number(birthdate.slice(0, 4)) - Number(today.slice(5) < birthdate.slice(5));
 }
 
 export function parseJsonArray(value) {
@@ -29,9 +24,11 @@ export function publicProfile(row, extra = {}) {
     displayName: row.display_name,
     age: calcAge(row.birthdate),
     gender: row.gender,
-    major: row.major,
-    studyYear: row.study_year,
-    studySemester: row.study_semester,
+    major: row.campus_visible ? row.major : null,
+    studyYear: row.campus_visible ? row.study_year : null,
+    studySemester: row.campus_visible ? row.study_semester : null,
+    prompts: parseJsonArray(row.prompts),
+    intention: row.intention,
     bio: row.bio,
     interests: parseJsonArray(row.interests),
     photos: parseJsonArray(row.photos),
@@ -44,6 +41,13 @@ export function ownProfile(row, email) {
   return {
     ...publicProfile(row),
     email,
+    major: row.major,
+    studyYear: row.study_year,
+    studySemester: row.study_semester,
+    campusVisible: Boolean(row.campus_visible),
+    paused: Boolean(row.paused),
+    consented: Boolean(row.consented_at),
+    filters: JSON.parse(row.filters),
     birthdate: row.birthdate,
     interestedIn: row.interested_in,
     minAge: row.min_age,
@@ -79,7 +83,7 @@ export function validateProfile(input, { partial = false } = {}) {
   }
 
   if (required('birthdate')) {
-    const birthdate = String(input.birthdate ?? '').slice(0, 10);
+    const birthdate = String(input.birthdate ?? '');
     const age = calcAge(birthdate);
     if (age === null) errors.push('Enter a valid date of birth.');
     else if (age < 18) errors.push('You must be at least 18 to use UIT Match.');
@@ -97,17 +101,20 @@ export function validateProfile(input, { partial = false } = {}) {
     else out.interested_in = input.interestedIn;
   }
 
-  if (has('major')) out.major = String(input.major).trim().slice(0, 60);
+  if (input.major !== undefined) {
+    if (input.major !== null && !MAJORS.includes(input.major)) errors.push('Choose a listed major or other.');
+    else out.major = input.major;
+  }
 
   if (has('studyYear')) {
     const year = Number(input.studyYear);
-    if (!Number.isInteger(year) || year < 1 || year > 5) errors.push('Study year must be 1-5.');
+    if (!STUDY_YEARS.includes(year)) errors.push('Choose a valid study year.');
     else out.study_year = year;
   }
 
   if (has('studySemester')) {
     const semester = Number(input.studySemester);
-    if (!Number.isInteger(semester) || semester < 1 || semester > 2) errors.push('Semester must be 1 or 2.');
+    if (!STUDY_SEMESTERS.includes(semester)) errors.push('Semester must be 1 or 2.');
     else out.study_semester = semester;
   }
 
@@ -119,15 +126,45 @@ export function validateProfile(input, { partial = false } = {}) {
 
   if (has('interests')) {
     const interests = Array.isArray(input.interests) ? input.interests : [];
-    if (interests.length > 10) errors.push('Pick at most 10 interests.');
-    else out.interests = JSON.stringify(interests.map((i) => String(i).trim().slice(0, 30)).filter(Boolean));
+    if (interests.length > 10 || interests.some(item => !INTEREST_TAGS.includes(item))) errors.push('Pick up to 10 listed interests.');
+    else out.interests = JSON.stringify([...new Set(interests)]);
   }
 
-  if (has('photos')) {
-    const photos = Array.isArray(input.photos) ? input.photos : [];
-    // Only server-issued upload paths are accepted, so a client can't point a photo at an arbitrary URL.
-    const safe = photos.filter((p) => typeof p === 'string' && p.startsWith('/uploads/')).slice(0, MAX_PHOTOS);
-    out.photos = JSON.stringify(safe);
+  if (input.photos !== undefined) errors.push('Manage photos using the photo controls.');
+  if (input.intention !== undefined) {
+    if (input.intention && !INTENTIONS.includes(input.intention)) errors.push('Choose a listed intention.');
+    else out.intention = input.intention || null;
+  }
+  if (input.prompts !== undefined) {
+    const prompts = input.prompts;
+    if (!Array.isArray(prompts) || prompts.length > 3 || prompts.some(p =>
+      !PROMPTS.includes(p?.question) || typeof p.answer !== 'string' || !p.answer.trim() || p.answer.length > 160)
+      || new Set(prompts.map(p => p.question)).size !== prompts.length) {
+      errors.push('Choose up to three different prompts and answer each in 160 characters or less.');
+    } else out.prompts = JSON.stringify(prompts.map(({ question, answer }) => ({ question, answer: answer.trim() })));
+  }
+  for (const [key, column] of [['campusVisible', 'campus_visible'], ['paused', 'paused']]) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') errors.push('Choose a privacy setting.');
+    else out[column] = Number(input[key]);
+  }
+  if (input.consent === true) out.consented_at = new Date().toISOString();
+  if (input.filters !== undefined) {
+    const filters = {};
+    for (const [key, choices] of Object.entries({
+      year: STUDY_YEARS, semester: STUDY_SEMESTERS, major: MAJORS, interest: INTEREST_TAGS, intention: INTENTIONS,
+    })) {
+      const item = input.filters?.[key];
+      if (item == null || item === '') continue;
+      if (!choices.includes(item)) errors.push('Choose a valid discovery filter.');
+      else filters[key] = item;
+    }
+    out.filters = JSON.stringify(filters);
+  }
+  // Keep campus identifiers and direct contact details out of public profile text.
+  const publicText = [out.display_name, out.bio, out.prompts].filter(Boolean).join(' ');
+  if (/@|\b(?:uid|student\s*id)\s*[:#-]?\s*\d|\d{7,}|\b\d{4}-\d\d-\d\d\b/i.test(publicText)) {
+    errors.push('Keep email, student IDs, birthdates and contact information off your profile.');
   }
 
   // Free Time Match settings. All optional: a profile is complete without them.
@@ -136,7 +173,7 @@ export function validateProfile(input, { partial = false } = {}) {
   }
 
   if (has('budget')) {
-    if (!(input.budget in BUDGET_ORDER)) errors.push('Choose a valid budget.');
+    if (!Object.hasOwn(BUDGET_ORDER, input.budget)) errors.push('Choose a valid budget.');
     else out.budget = input.budget;
   }
 

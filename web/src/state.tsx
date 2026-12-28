@@ -5,11 +5,12 @@ import type { Meta, OwnProfile } from './types';
 interface AuthValue {
   ready: boolean;
   signedIn: boolean;
+  moderator: boolean;
   profile: OwnProfile | null;
   email: string | null;
   meta: Meta | null;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string, adult: boolean) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   setProfile: (profile: OwnProfile) => void;
@@ -17,9 +18,10 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
-type SessionResponse = { token?: string; user: { id: number; email: string }; profile: OwnProfile | null };
+type SessionResponse = { token?: string; user: { moderator?: boolean; id: number; email: string }; profile: OwnProfile | null };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const [moderator, setModerator] = useState(false);
   const [ready, setReady] = useState(false);
   const [signedIn, setSignedIn] = useState(Boolean(getToken()));
   const [profile, setProfileState] = useState<OwnProfile | null>(null);
@@ -29,8 +31,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const applySession = useCallback((data: SessionResponse) => {
     if (data.token) setToken(data.token);
     setEmail(data.user.email);
+    setModerator(data.user.moderator === true);
     setProfileState(data.profile);
     setSignedIn(true);
+  }, []);
+
+  useEffect(() => {
+    function syncSession(e: StorageEvent) {
+      if (e.key === 'uitmatch.token' || !e.key) window.location.reload();
+    }
+    window.addEventListener('storage', syncSession);
+    return () => window.removeEventListener('storage', syncSession);
   }, []);
 
   useEffect(() => {
@@ -55,14 +66,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       ready,
       signedIn,
+      moderator,
       profile,
       email,
       meta,
       signIn: async (e, password) => {
         applySession(await api<SessionResponse>('/api/auth/login', { method: 'POST', body: { email: e, password } }));
       },
-      signUp: async (e, password) => {
-        applySession(await api<SessionResponse>('/api/auth/signup', { method: 'POST', body: { email: e, password } }));
+      signUp: async (e, password, adult) => {
+        applySession(await api<SessionResponse>('/api/auth/signup', { method: 'POST', body: { email: e, password, adult } }));
       },
       signOut: async () => {
         await api('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -70,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSignedIn(false);
         setProfileState(null);
         setEmail(null);
+        setModerator(false);
       },
       refreshProfile: async () => {
         const data = await api<{ profile: OwnProfile }>('/api/profile/me');
@@ -77,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       setProfile: setProfileState,
     }),
-    [ready, signedIn, profile, email, meta, applySession],
+    [ready, moderator, signedIn, profile, email, meta, applySession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

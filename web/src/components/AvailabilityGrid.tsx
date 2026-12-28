@@ -90,6 +90,7 @@ export default function AvailabilityGrid({ meta, selected, onChange, disabled }:
                   aria-label={`${day.label} ${slot.label} ${slot.range}${on ? ', free' : ''}`}
                   className={`tt-cell${on ? ' on' : ''}${slot.key === 'lunch' ? ' lunch' : ''}`}
                   onPointerDown={() => startPaint(id)}
+                  onClick={e => { if (e.detail === 0) apply(id, on ? 'remove' : 'add'); }}
                 >
                   ✓
                 </button>

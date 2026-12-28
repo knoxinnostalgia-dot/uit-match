@@ -9,6 +9,7 @@ interface Props {
   semester?: number;
   bio?: string;
   interests?: string[];
+  intention?: string;
 }
 
 export default function ProfilePreview({
@@ -20,6 +21,7 @@ export default function ProfilePreview({
   semester,
   bio,
   interests = [],
+  intention,
 }: Props) {
   const label = name.trim() || 'Your name';
   const src = photo || photoUrl(undefined, label);
@@ -30,13 +32,13 @@ export default function ProfilePreview({
       <div className="preview-photo" style={{ backgroundImage: `url(${src})` }} />
       <div className="preview-shade" />
       <div className="preview-body">
-        <p className="verified-badge">UIT student</p>
+        {intention && <p className="profile-intention">{intention}</p>}
         <h3>
           {label}
           {age ? `, ${age}` : ''}
         </h3>
         <p>
-          {major || 'Your major'}
+          {major || 'UIT'}
           {yearLine ? ` · ${yearLine}` : ''}
         </p>
         {bio ? <p className="preview-bio">{bio}</p> : <p className="preview-bio muted">A short, honest bio will sit here.</p>}

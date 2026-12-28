@@ -7,6 +7,7 @@ import type { MatchSummary } from '../types';
 
 export default function MatchesPage() {
   const [matches, setMatches] = useState<MatchSummary[]>([]);
+  const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -14,9 +15,9 @@ export default function MatchesPage() {
     const load = () =>
       api<{ matches: MatchSummary[] }>('/api/matches')
         .then((data) => {
-          if (active) setMatches(data.matches);
+          if (active) { setError(false); setMatches(data.matches); }
         })
-        .catch(() => undefined)
+        .catch(() => { if (active) setError(true); })
         .finally(() => {
           if (active) setLoading(false);
         });
@@ -45,7 +46,7 @@ export default function MatchesPage() {
         </div>
       </header>
 
-      {loading ? (
+      {error ? <p className="error-box" role="alert">Could not load your matches. Retrying…</p> : loading ? (
         <StageLoader label="Opening matches…" />
       ) : matches.length === 0 ? (
         <div className="empty-panel">

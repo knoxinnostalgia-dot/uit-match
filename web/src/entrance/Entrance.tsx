@@ -1,5 +1,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
-import { clamp01, revealHands, smoothstep } from './slides';
+import { clamp01, CONTACT, HOLD, reach, revealHands, smoothstep, stage, stops } from './slides';
+import SoundToggle from '../components/SoundToggle';
+import { listenToIntro, useSound } from '../sound';
 
 const EntranceScene = lazy(() => import('./EntranceScene'));
 
@@ -24,7 +26,7 @@ function Arrow() {
 }
 
 export default function Entrance({ children }: { children: ReactNode }) {
-  const [reduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [open, setOpen] = useState(true);
   const [leaving, setLeaving] = useState(false);
   const [value, setValue] = useState(initialProgress);
@@ -37,11 +39,22 @@ export default function Entrance({ children }: { children: ReactNode }) {
   const swiped = useRef(false);
   const drag = useRef<{ id: number; y: number; start: number } | null>(null);
   const [loaded, setLoaded] = useState([false, false]);
-  const [fallback, setFallback] = useState(() => reduced || !window.WebGL2RenderingContext);
+  const [failed, setFailed] = useState(() => !window.WebGL2RenderingContext);
+  const fallback = reduced || failed;
+  const audible = useSound();
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const change = () => setReduced(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  useEffect(() => {
+    if (audible && open && !leaving) return listenToIntro(progress, reduced);
+  }, [open, leaving, audible, reduced]);
   const ready = useCallback((index: number) => {
     setLoaded((old) => old.map((v, i) => v || i === index));
   }, []);
-  const showPosters = useCallback(() => setFallback(true), []);
+  const showPosters = useCallback(() => setFailed(true), []);
 
   // One time-based easing function for wheel, touch and keyboard. Stop the
   // DOM animation when it settles, leaving only the model's breathing motion.
@@ -58,7 +71,7 @@ export default function Entrance({ children }: { children: ReactNode }) {
       const gap = target.current - progress.current;
       const settled = reduced || Math.abs(gap) < 0.001;
       const factor = 1 - Math.exp(-dt * (glide.current ? 0.008 : 0.018));
-      const limit = dt * (glide.current ? 0.00175 : 0.005);
+      const limit = dt * (glide.current ? (progress.current > 1 && gap > 0 ? 0.00115 : 0.0016) : 0.004);
       const step = Math.sign(gap) * Math.min(Math.abs(gap) * factor, limit);
       progress.current = settled ? target.current : progress.current + step;
       setValue(progress.current);
@@ -84,31 +97,39 @@ export default function Entrance({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(id);
   }, [leaving, reduced]);
 
-  const advance = useCallback(() => seek(target.current < 0.76 ? 1 : 2), [seek]);
+  const advance = useCallback(() => seek(stops[stage(target.current) + 1]), [seek]);
   useEffect(() => {
     if (!open || leaving) return;
     function wheel(event: WheelEvent) {
       if (event.ctrlKey) return;
       event.preventDefault();
-      if (reduced || !event.deltaY || drag.current) return;
+      if (!event.deltaY || drag.current) return;
       const unit = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? window.innerHeight : 1;
       const delta = event.deltaY * unit / 750;
-      // Treat trackpad momentum as part of a single gesture. A long flick
-      // should reveal the hands before a second gesture opens sign-in.
-      wheelStart.current ??= target.current;
-      const next = target.current + delta;
-      seek(wheelStart.current < 0.76 && delta > 0 ? Math.min(1, next) : next, false);
+      const first = wheelStart.current === null;
+      const start = wheelStart.current ?? target.current;
+      const index = stage(start);
+      const max = stops[index + 1];
+      const min = stops[Math.max(0, index - 1)];
+      if (reduced) {
+        if (first) seek(delta > 0 ? max : min);
+      } else {
+        seek(Math.min(max, Math.max(min, target.current + delta)), false);
+      }
+      wheelStart.current = start;
       wheelEnd.current = window.setTimeout(() => {
         wheelStart.current = null;
+        if (reduced) return;
         const p = target.current;
-        if (p >= 1.45) seek(2);
-        else if (p >= 0.52 && p < 1) seek(delta > 0 ? 1 : 0);
-      }, 180);
+        if (p > HOLD) seek(p >= 1.86 ? 2 : HOLD);
+        else if (p >= CONTACT) seek(HOLD);
+        else if (p >= 0.57 && p < 1) seek(delta > 0 ? 1 : 0);
+      }, 210);
     }
     function key(event: KeyboardEvent) {
       if (event.target instanceof HTMLButtonElement && [' ', 'Enter'].includes(event.key)) return;
-      if (['ArrowUp', 'ArrowRight', ' ', 'Enter'].includes(event.key)) advance();
-      else if (['ArrowDown', 'ArrowLeft'].includes(event.key)) seek(0);
+      if (['ArrowUp', 'ArrowRight', 'PageDown', ' ', 'Enter'].includes(event.key)) advance();
+      else if (['ArrowDown', 'ArrowLeft', 'PageUp'].includes(event.key)) seek(stops[Math.max(0, stage(target.current) - 1)]);
       else if (event.key === 'Escape') setLeaving(true);
       else return;
       event.preventDefault();
@@ -140,7 +161,8 @@ export default function Entrance({ children }: { children: ReactNode }) {
     if (!swiped.current && Math.abs(dy) < 7) return;
     swiped.current = true;
     const delta = dy / (window.innerHeight * 0.57);
-    seek(Math.min(origin.start < 0.76 ? 1 : 2, origin.start + delta), false);
+    const index = stage(origin.start);
+    seek(Math.min(stops[index + 1], Math.max(stops[Math.max(0, index - 1)], origin.start + delta)), false);
   }
 
   function stopDrag() {
@@ -149,24 +171,25 @@ export default function Entrance({ children }: { children: ReactNode }) {
     drag.current = null;
     if (!swiped.current) return;
     const distance = target.current - start;
-    if (Math.abs(distance) > 0.19) {
-      seek(distance > 0 ? (start < 0.76 ? 1 : 2) : (start > 1.24 ? 1 : 0));
-    } else seek(Math.round(target.current));
+    const index = stage(start);
+    if (Math.abs(distance) > 0.17) {
+      seek(stops[Math.max(0, index + Math.sign(distance))]);
+    } else seek(stops[index]);
   }
 
-  if (!open) return children;
   const reveal = revealHands(value);
-  const second = value >= 0.76;
+  const index = stage(value);
+  const second = index > 0;
+  const still = ['pulse', 'reach', 'touch'][index];
   const poster = fallback || !loaded[Number(second)];
-  const fade = 1 - smoothstep(1.36, 1.97, value);
-  const action = reduced
-    ? (second ? 'Enter UIT Match' : 'Next')
-    : (second ? 'Slide up to enter' : 'Slide up to explore');
+  const fade = 1 - smoothstep(HOLD, 2, value);
+  const action = reduced ? ['Next', 'Bring hands together', 'Enter UIT Match'][index]
+    : ['Slide up to explore', 'Slide up to connect', 'Enter UIT Match'][index];
 
   return (
     <>
-      {leaving && <div className="entrance-underlay" aria-hidden>{children}</div>}
-      <section
+      {leaving && <div className={open ? 'entrance-underlay' : undefined} aria-hidden={open || undefined}>{children}</div>}
+      {open && <section
         className={`entrance${leaving ? ' is-leaving' : ''}`}
         aria-label="UIT Match intro"
         onPointerDown={startDrag} onPointerMove={moveDrag}
@@ -174,20 +197,22 @@ export default function Entrance({ children }: { children: ReactNode }) {
         onClickCapture={(event) => {
           if (swiped.current && event.detail > 0) event.stopPropagation();
         }}
-        style={{ '--reveal': reveal, '--fade': fade } as CSSProperties}
+        style={{ '--reveal': reveal, '--fade': fade, '--reach': reach(value),
+          '--dawn': smoothstep(0.22, 1, value), '--travel': value, '--turn': smoothstep(0, 0.75, value) } as CSSProperties}
       >
         <div className="entrance-sky" aria-hidden="true">
-          <div className="heart-aura" />
-          <div className="orbit-path"><i /><i /><i /></div>
-          <div className="orbit-path orbit-twin"><i /><i /></div>
-          <div className="starlight"><i /><i /><i /><i /><i /><i /></div>
+          <div className="dawn-sky" />
+          <div className="sun-shafts" />
+          <div className="cloud-bank distant" />
+          <div className="cloud-bank near" />
+          <div className="sky-shade" />
         </div>
 
         <div className="entrance-scene" aria-hidden="true">
-          {poster && (
-            <img className={second ? 'poster-hands' : 'poster-heart'} alt=""
-              src={second ? '/entrance/hands-still.webp' : '/entrance/heart-still.webp'} />
-          )}
+          {poster && <picture>
+            <source media="(max-aspect-ratio: 49/50)" srcSet={`/entrance/${still}-mobile.webp`} />
+            <img className={`entrance-still${second ? ' is-hand' : ''}`} alt="" src={`/entrance/${still}.webp`} />
+          </picture>}
           {!fallback && (
             <SceneBoundary onError={showPosters}>
               <Suspense fallback={null}>
@@ -196,7 +221,7 @@ export default function Entrance({ children }: { children: ReactNode }) {
             </SceneBoundary>
           )}
         </div>
-        <div className="hand-spark" aria-hidden="true" />
+
 
         <header className="entrance-top">
           <div className="entrance-brand">
@@ -206,30 +231,33 @@ export default function Entrance({ children }: { children: ReactNode }) {
             </svg>
             <span>UIT <em>Match</em></span>
           </div>
+          <SoundToggle />
           <button className="entrance-skip" type="button" onClick={() => setLeaving(true)}>
             Skip intro <Arrow />
           </button>
         </header>
 
-        <h1 className="entrance-title" aria-label={second ? 'Make friends' : 'Find love'}>
+        <h1 className="entrance-title" aria-live="polite" aria-label={['Find love', 'Make friends', 'Feel the spark'][index]}>
           <span className="entrance-love" aria-hidden="true"><span>Find</span> <em>Love</em></span>
-          <span className="entrance-friends" aria-hidden="true">Make <em>friends</em></span>
+          <span className="entrance-friends" aria-hidden="true"><span style={{ opacity: 1 - smoothstep(1.3, 1.53, value) }}>Make <em>friends</em></span>
+            <span style={{ opacity: smoothstep(1.53, 1.68, value) }}>Feel the <em>spark</em></span>
+          </span>
         </h1>
-        <p className="entrance-caption" style={{ opacity: (second ? reveal : 1 - reveal) * fade }}>
-          {second ? 'New people, same campus' : 'We match in the lecture gaps'}
+        <p className={`entrance-caption${second ? ' hands-caption' : ''}`} style={{ opacity: (second ? reveal : 1 - reveal) * fade }}>
+          {['We match in the lecture gaps', 'New people, same campus', 'One moment can change everything'][index]}
         </p>
         <button type="button" className="entrance-next" onClick={advance}>
           <span><Arrow /></span>
           {action}
         </button>
         <div className="entrance-pages" aria-label="Intro slides" role="group">
-          {['Find love', 'Make friends'].map((label, i) => (
-            <button key={label} type="button" aria-label={label} aria-current={Number(second) === i ? 'step' : undefined}
-              style={{ '--fill': clamp01(value - i) } as CSSProperties}
-              onClick={() => seek(i)} />
+          {['Find love', 'Make friends', 'Feel the spark'].map((label, i) => (
+            <button key={label} type="button" aria-label={label} aria-current={index === i ? 'step' : undefined}
+              style={{ '--fill': clamp01((value - stops[i]) / (stops[i + 1] - stops[i])) } as CSSProperties}
+              onClick={() => seek(stops[i])} />
           ))}
         </div>
-      </section>
+      </section>}
     </>
   );
 }
