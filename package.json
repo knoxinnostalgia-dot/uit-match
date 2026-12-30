@@ -11,6 +11,7 @@
     "check:preview": "node scripts/check-secrets.mjs --require-build --preview",
     "check:secrets": "node scripts/check-secrets.mjs --require-build",
     "test:postgres": "node scripts/check-postgres.mjs",
+    "test:owner-mail": "node scripts/check-owner-mail.mjs",
     "build:preview": "npm run build --workspace web -- --mode uitpreview && npm run package:preview",
     "package:preview": "node scripts/package-preview.mjs",
     "test:preview": "node scripts/check-browser.mjs --preview",

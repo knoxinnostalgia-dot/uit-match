@@ -172,6 +172,7 @@ export interface Meta {
   emailDelivery: boolean;
   preview: boolean;
   synthetic: boolean;
+  ownerMail: boolean;
   prompts: string[];
   intentions: string[];
   majors: string[];

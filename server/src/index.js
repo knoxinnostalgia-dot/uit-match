@@ -20,7 +20,7 @@ import {
   VENUES,
 } from './config.js';
 import { initDb, persistenceMode } from './db.js';
-import { databaseRequest, usesPostgres } from './postgres.js';
+import { databaseRequest, usesPostgres, ownerMailbox } from './postgres.js';
 import { deliveryReady } from './verification.js';
 import { authRouter } from './routes/auth.js';
 import { discoverRouter } from './routes/discover.js';
@@ -68,6 +68,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, persistence: persiste
 app.get('/api/meta', (_req, res) => {
   res.json({
     synthetic: usesPostgres(),
+    ownerMail: Boolean(ownerMailbox()),
     emailDelivery: deliveryReady(app),
     preview: app.locals.preview === true,
     majors: MAJORS,

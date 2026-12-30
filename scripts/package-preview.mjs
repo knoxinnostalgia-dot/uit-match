@@ -11,7 +11,7 @@ for (const dir of ['api','src/routes','site/assets','site/licenses','empty']) aw
 const emit=(file,data)=>writeFile(join(root,file),typeof data==='string'?data:JSON.stringify(data,null,2)+'\n');
 const read=file=>readFile(file,'utf8');
 const files=['auth','campusclock','chemistry','compatibility','config','dateideas','db','freetime','index','limits',
-  'pool','postgres','preview','util','verification','routes/auth','routes/discover','routes/magic','routes/matches','routes/profile'];
+  'owner-mail','pool','postgres','preview','util','verification','routes/auth','routes/discover','routes/magic','routes/matches','routes/profile'];
 for(const file of files) await copyFile('server/src/'+file+'.js',join(root,'src',file+'.js'));
 const config=JSON.parse(await read('server/package.json'));
 const lock=JSON.parse(await read('package-lock.json'));

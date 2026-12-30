@@ -1,4 +1,5 @@
-import { usesPostgres } from './postgres.js';
+import { usesPostgres, ownerMailbox } from './postgres.js';
+import { sendOwnerCode } from './owner-mail.js';
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { hashPassword, cookie, cookieName, cookieOptions, digest, checkCampusEmail } from './auth.js';
 import { ceiling, reserve, exhausted } from './limits.js';
@@ -26,11 +27,16 @@ function mailSettings() {
 }
 
 export function deliveryReady(app) {
-  if (usesPostgres()) return false;
+  if (usesPostgres()) return Boolean(ownerMailbox());
   return process.env.NODE_ENV === 'test' ? typeof app.locals.testMailbox === 'function' : Boolean(mailSettings());
 }
 
-async function deliver(app, email, code) {
+async function deliver(app, email, code, id) {
+  const owner = ownerMailbox();
+  if (owner && email === owner.alias) {
+    if (process.env.NODE_ENV === 'test') return app.locals.testMailbox(email,code);
+    return sendOwnerCode(owner, code, id);
+  }
   if (usesPostgres()) throw new Error('Real mail is disabled on the synthetic service.');
   if (process.env.NODE_ENV === 'test') {
     if (!email.endsWith('@campus.invalid')) throw new Error('Test mailbox required.');
@@ -68,7 +74,7 @@ async function reserveDelivery(email, now) {
 // constrained Postgres preview with its own reserved, non-deliverable domain.
 // The random HttpOnly challenge still expires and is consumed only once.
 function simulation(email) {
-  return usesPostgres() && email.endsWith('@campus.invalid');
+  return usesPostgres() && !ownerMailbox() && email.endsWith('@campus.invalid');
 }
 function simulatedProof(key) {
   return String(createHmac('sha256', key).update('fixture mailbox').digest().readUInt32BE() % 100_000_000).padStart(8, '0');
@@ -99,9 +105,11 @@ export async function beginVerification(req, res, email, passwordHash, existingI
   try {
     // Use the same response shape for a signup on an existing address.
     // A duplicate can neither replace a password nor start a session.
-    if (!simulation(email)) await deliver(req.app, email, code);
+    if (!simulation(email)) await deliver(req.app, email, code, id);
   } catch {
     await run('DELETE FROM email_challenges WHERE id=?', id);
+    // Keep the abuse reservation even if the upstream mail service fails.
+    if (ownerMailbox()) return res.status(424).json({ error: 'Test mail could not be sent. Try again later.' });
     return unavailable(res);
   }
   if (old) await run('DELETE FROM email_challenges WHERE id=?', digest(old));
@@ -113,7 +121,7 @@ async function pending(req) {
   const key = cookie(req, 'uit_pending');
   const row = key && await get('SELECT * FROM email_challenges WHERE id=? AND expires_at>? AND tries<? AND length(code_hash)>0',
     digest(key), Date.now(), MAX_TRIES);
-  return row && checkCampusEmail(row.email).ok ? { key, row } : null;
+  return row && checkCampusEmail(row.email, true).ok ? { key, row } : null;
 }
 
 export async function resendVerification(req, res) {

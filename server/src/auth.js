@@ -1,4 +1,4 @@
-import { usesPostgres } from './postgres.js';
+import { usesPostgres, ownerMailbox } from './postgres.js';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { ALLOWED_EMAIL_DOMAINS, SESSION_TTL_DAYS } from './config.js';
@@ -26,8 +26,12 @@ export function normalizeEmail(email) {
 }
 
 /** Domain eligibility only. This does not verify control of a mailbox. */
-export function checkCampusEmail(email) {
+export function checkCampusEmail(email, stored = false) {
   const normalized = typeof email === 'string' ? normalizeEmail(email) : '';
+  const owner = ownerMailbox();
+  if (owner) return normalized === (stored ? owner.alias : owner.to)
+    ? { ok: true, email: owner.alias }
+    : { ok: false, error: 'Use the approved test mailbox.' };
   // Accept one simple campus mailbox, never an address list or a display-name header.
   if (normalized.length > 254 || normalized.includes('..') ||
       !/^[a-z0-9_+-](?:[a-z0-9._+-]{0,62}[a-z0-9_+-])?@[a-z0-9.-]+\.[a-z]{2,}$/.test(normalized)) {
@@ -90,7 +94,7 @@ export async function sessionUser(req) {
   const user = await get(`SELECT u.id, u.email, u.created_at FROM users u JOIN sessions s ON s.user_id = u.id
     WHERE s.token = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
     digest(token), nowIso());
-  return user && checkCampusEmail(user.email).ok ? user : null;
+  return user && checkCampusEmail(user.email, true).ok ? user : null;
 }
 
 export async function requireAuth(req, res, next) {
@@ -111,7 +115,7 @@ export async function mediaViewer(req) {
   const user = await get(`SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.media_key = ? AND s.expires_at > ? AND u.suspended_at IS NULL AND u.email_verified_at IS NOT NULL`,
     digest(media), nowIso());
-  return user && checkCampusEmail(user.email).ok ? user.id : null;
+  return user && checkCampusEmail(user.email, true).ok ? user.id : null;
 }
 
 // Both an out-of-band owner choice AND a reviewed role record are required.

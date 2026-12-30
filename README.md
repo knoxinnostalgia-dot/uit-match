@@ -2,7 +2,11 @@
 
 ## Private preview branch
 
-This branch supersedes the SQLite-only section of READINESS.md. The normal local app retains SQLite. The separate preview uses real PostgreSQL with fictional addresses, a simulated inbox and built-in illustrations only. No live delivery, no admin privileges. No hosted test has been authorized beyond a protected synthetic Preview.
+The local app retains SQLite. The default protected preview uses PostgreSQL, fictional addresses, a simulated inbox and built-in illustrations. Leave UIT_MAIL_MODE unset there.
+
+For a separate owner-only mailbox test, use a fresh isolated Neon project and protected Preview with its own gate and runtime credentials. Apply server/migrations/owner-mail-only.sql as migration owner after 001 and 002, before any requests. This changes the database marker to version 2 and permits only one pseudonymous account. Never apply this to the existing preview.
+
+Set server-only Preview variables UIT_MAIL_MODE=owner-only, UIT_MAIL_TO (one approved lowercase test inbox), UIT_MAIL_FROM (verified lowercase sender), and UIT_MAIL_SEND_KEY (domain-restricted Resend sending key). Keep UIT_MAIL_ENABLED unset. Verify free allowances and sender authorization first. Confirm receipt directly in the approved inbox before testing signup. Provider acceptance alone cannot establish receipt. This mode disables simulated verification and confers no campus or admin status. Run npm run test:owner-mail with UIT_TEST_PG_BIN for a disposable local test with mocked delivery.
 
 Run `npm ci`, `npm run build`, `npm run build:preview` and `npm run check:preview`. With UIT_TEST_PG_BIN set to the local PostgreSQL 17 bin directory, run `npm run test:postgres` and `npm run test:preview`. These create disposable clusters. The latter checks the manifest and exercises the prepared app in Chrome.
 

@@ -1,13 +1,17 @@
 import pg from 'pg';
+import { ownerConfig } from './owner-mail.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 // A short transaction per API call keeps visibility checks and writes together,
 // including on a transaction pooler. Only the isolated preview uses this path.
 const request = new AsyncLocalStorage();
 let pool;
+let owner = null;
+export const ownerMailbox = () => owner;
 export const usesPostgres = () => Boolean(pool);
 
 export function previewOptions(env) {
+  ownerConfig(env);
   const deny = () => { throw new Error('Private preview configuration is incomplete.'); };
   if (env.VERCEL !== '1' || env.VERCEL_ENV !== 'preview' || !env.VERCEL_PROJECT_ID ||
       env.VERCEL_PROJECT_ID !== env.UIT_PREVIEW_PROJECT || env.UIT_MAIL_ENABLED === 'true' ||
@@ -39,14 +43,16 @@ function connect(options) {
 
 export function initHostedStorage() {
   connect(previewOptions(process.env));
+  owner = ownerConfig(process.env);
 }
 
-export function fixtureStorage(options) {
+export function fixtureStorage(options, mailbox = null) {
   if (process.env.NODE_ENV !== 'test' || process.env.VERCEL || options.host !== '127.0.0.1' ||
       options.database !== 'uit_match_preview' || options.user !== 'uit_preview_runtime') {
     throw Error('Only an isolated loopback fixture is supported.');
   }
   connect(options);
+  owner = mailbox;
   return () => pool.end();
 }
 
@@ -84,7 +90,7 @@ export async function databaseRequest(req, res, next) {
     const lock = shared ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock';
     const check = await client.query('SELECT ' + lock + "(47826,1), current_user AS actor, current_database() AS db, (SELECT version FROM uit_preview.preview_identity WHERE singleton) AS version");
     const row = check.rows[0];
-    if (row.actor !== 'uit_preview_runtime' || row.db !== 'uit_match_preview' || row.version !== 1) throw Error('Wrong database.');
+    if (row.actor !== 'uit_preview_runtime' || row.db !== 'uit_match_preview' || row.version !== (owner ? 2 : 1)) throw Error('Wrong database.');
     if (res.destroyed) throw Error('Client closed.');
     body = await new Promise((resolve, reject) => {
       abort = () => reject(Error('Client closed.'));

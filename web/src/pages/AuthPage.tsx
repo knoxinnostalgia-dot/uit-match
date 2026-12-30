@@ -16,6 +16,7 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const signup = mode === 'up';
+  const demo = meta?.synthetic && !meta.ownerMail;
 
   const [setting, setSetting] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -137,10 +138,10 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
           </section> : <>
           {meta?.synthetic && <p className="eyebrow">Private preview · Fictional adults only</p>}
           <div className="auth-greeting">
-            <h2 id="auth-title" key={checking ? 'code' : mode}>{setting ? <>Set a <em>password</em></> : checking ? (meta?.synthetic ? <>Demo <em>inbox</em></> : <>Check your <em>email</em></>) : signup ? <>Join <em>UIT Match</em></> : <>Welcome <em>back</em></>}</h2>
+            <h2 id="auth-title" key={checking ? 'code' : mode}>{setting ? <>Set a <em>password</em></> : checking ? (demo ? <>Demo <em>inbox</em></> : <>Check your <em>email</em></>) : signup ? <>Join <em>UIT Match</em></> : <>Welcome <em>back</em></>}</h2>
           </div>
-          {setting ? <p className="auth-note">{meta?.synthetic ? 'Simulated mailbox confirmed. Use a disposable test password.' : 'Email confirmed. Choose a password you don’t use elsewhere.'}</p> : checking ? <p className="auth-note">{meta?.synthetic ? 'No email was sent. Confirm this fictional mailbox in the same browser within 10 minutes.' : 'Enter the eight-digit code from your campus inbox in this browser within 10 minutes.'}</p> : <>
-          <p className="auth-note">{meta?.synthetic ? 'Use a made-up name at @campus.invalid and a disposable password. Never enter personal details.' : signup ? 'We’ll send a one-time code to your campus inbox.' : 'Use your UIT email to sign in.'}</p>
+          {setting ? <p className="auth-note">{demo ? 'Simulated mailbox confirmed. Use a disposable test password.' : 'Email confirmed. Choose a password you don’t use elsewhere.'}</p> : checking ? <p className="auth-note">{demo ? 'No email was sent. Confirm this fictional mailbox in the same browser within 10 minutes.' : 'Enter the eight-digit code from your inbox in this browser within 10 minutes.'}</p> : <>
+          <p className="auth-note">{demo ? 'Use a made-up name at @campus.invalid and a disposable password. Never enter personal details.' : meta?.ownerMail ? 'Private mailbox test. Use only the approved address and a disposable password.' : signup ? 'We’ll send a one-time code to your campus inbox.' : 'Use your UIT email to sign in.'}</p>
           <div className="auth-choices" role="group" aria-label="Account access" data-mode={mode}>
             {(['in', 'up'] as const).map(item => (
               <button key={item} type="button" aria-pressed={mode === item} disabled={busy}
@@ -152,7 +153,7 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
           </>}
           <form onSubmit={submit} aria-busy={busy}>
             {error && <div role="alert" className="error-box">{error}</div>}
-            {checking && meta?.synthetic ? <p id="demo-inbox" role="status" className="auth-note">{email}</p> : checking ? <div className="credentials verify-field">
+            {checking && demo ? <p id="demo-inbox" role="status" className="auth-note">{email}</p> : checking ? <div className="credentials verify-field">
               <Mascot pose={pose} />
               <label className="label" htmlFor="code">Verification code</label>
               <input ref={verifyRef} id="code" className="input" inputMode="numeric" autoComplete="one-time-code"
@@ -163,9 +164,9 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
             <div className="credentials">
               <Mascot pose={pose} />
             {!setting && <div className="field">
-              <label className="label" htmlFor="email">{meta?.synthetic ? 'Fictional email' : 'University email'}</label>
-              <input id="email" className="input" type="email" autoComplete={meta?.synthetic ? 'off' : 'email'} pattern={meta?.synthetic ? '.+@campus[.]invalid' : undefined} autoCapitalize="none"
-                placeholder={`you@${meta?.allowedEmailDomains[0] ?? 'uit.edu.mm'}`}
+              <label className="label" htmlFor="email">{demo ? 'Fictional email' : meta?.ownerMail ? 'Approved test email' : 'University email'}</label>
+              <input id="email" className="input" type="email" autoComplete={meta?.synthetic ? 'off' : 'email'} pattern={demo ? '.+@campus[.]invalid' : undefined} autoCapitalize="none"
+                placeholder={meta?.ownerMail ? 'Approved test address' : `you@${meta?.allowedEmailDomains[0] ?? 'uit.edu.mm'}`}
                 value={email} onChange={(e) => setEmail(e.target.value)}
                 onFocus={() => setPose('curious')} onBlur={() => setPose('rest')} readOnly={busy} required />
             </div>}
@@ -185,7 +186,7 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
             </p>}
             </>}
             <button className="btn auth-submit" type="submit" disabled={busy}>
-              <span key={mode} role="status">{setting ? (busy ? 'Creating account…' : 'Create account') : checking ? (busy ? 'Checking…' : meta?.synthetic ? 'Confirm demo mailbox' : 'Verify email') : busy ? (signup ? 'Requesting code…' : 'Signing in…') : (signup ? (meta?.synthetic ? 'Open demo inbox' : 'Send code') : 'Sign in')}</span>
+              <span key={mode} role="status">{setting ? (busy ? 'Creating account…' : 'Create account') : checking ? (busy ? 'Checking…' : demo ? 'Confirm demo mailbox' : 'Verify email') : busy ? (signup ? 'Requesting code…' : 'Signing in…') : (signup ? (demo ? 'Open demo inbox' : 'Send code') : 'Sign in')}</span>
               {busy ? <i className="busy-dot" aria-hidden /> :
                 <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M4 12h16m-7-7 7 7-7 7" />
@@ -195,7 +196,7 @@ export default function AuthPage({ onSuccess }: { onSuccess: (message: string) =
               <button className="link-btn" type="button" disabled={busy} onClick={() => {
                 setSetting(false); setPassword(''); setAdult(false); setChecking(false); setCode(''); setError(''); setSent(false); setMode('in'); setPose('rest');
               }}>Back to sign in</button>
-              {checking && !meta?.synthetic && <button type="button" className="link-btn" disabled={busy || wait > 0} onClick={resend}>
+              {checking && !demo && <button type="button" className="link-btn" disabled={busy || wait > 0} onClick={resend}>
                 {wait ? `Resend in ${wait}s` : 'Resend code'}
               </button>}
             </div>}
